@@ -263,12 +263,17 @@ Compositor::~Compositor() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs != nullptr && compositor.is_valid()) {
 		rs->free_rid(compositor);
+		// lestoroer#compositor-ao: callbacks from the previous frame may still be executing.
+		if (!effects.is_empty()) {
+			rs->call_on_render_thread(Callable::create(get_compositor_effects(), SNAME("clear")));
+		}
 	}
 }
 
 // Compositor effects
 void Compositor::set_compositor_effects(const TypedArray<CompositorEffect> &p_compositor_effects) {
 	Array effect_rids;
+	TypedArray<CompositorEffect> retired = get_compositor_effects(); // lestoroer#compositor-ao
 	effects.clear();
 
 	for (int i = 0; i < p_compositor_effects.size(); i++) {
@@ -285,7 +290,12 @@ void Compositor::set_compositor_effects(const TypedArray<CompositorEffect> &p_co
 		}
 	}
 
-	RenderingServer::get_singleton()->compositor_set_compositor_effects(compositor, effect_rids);
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->compositor_set_compositor_effects(compositor, effect_rids);
+	// lestoroer#compositor-ao: release the old resources after the server installs the new RID list.
+	if (!retired.is_empty()) {
+		rs->call_on_render_thread(Callable::create(retired, SNAME("clear")));
+	}
 }
 
 TypedArray<CompositorEffect> Compositor::get_compositor_effects() const {
