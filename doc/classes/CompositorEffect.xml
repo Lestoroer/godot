@@ -14,7 +14,7 @@
 			<return type="bool" />
 			<param index="0" name="render_data" type="RenderData" />
 			<description>
-				Called in Forward+ for the first enabled pre-opaque effect with [member provides_ambient_occlusion]. Return [code]true[/code] after writing every pixel of every view in [code]rb_ssao/final[/code] (R8_UNORM). Returning [code]false[/code] selects the environment's built-in SSAO or neutral occlusion for this frame. Additional providers are skipped. The renderer releases textures in [code]compositor_ao_history[/code] when no provider succeeds.
+				Called in Forward+ for the first enabled pre-opaque effect with [member provides_ambient_occlusion]. Return [code]true[/code] after writing every pixel of every view in [code]rb_ssao/final[/code] (R8_UNORM). Returning [code]false[/code] selects the environment's built-in SSAO or neutral occlusion for this frame. Additional providers are skipped. The renderer releases provider scratch textures in [code]compositor_ao[/code] and temporal textures in [code]compositor_ao_history[/code] when providers change or no provider succeeds.
 			</description>
 		</method>
 		<method name="_render_callback" qualifiers="virtual">

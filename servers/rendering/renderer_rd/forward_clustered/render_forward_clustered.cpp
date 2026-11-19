@@ -2218,6 +2218,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rb_data->ambient_occlusion_valid = provided || using_ssao;
 			if (!provided && rb_data->ambient_occlusion_provider.is_valid()) {
 				rb_data->ambient_occlusion_provider = RID();
+				rb->clear_context(SNAME("compositor_ao"));
 				rb->clear_context(SNAME("compositor_ao_history"));
 			}
 		}

@@ -319,6 +319,7 @@ bool RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCal
 		if (p_callback_type == RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE && comp_storage->compositor_effect_get_flag(rid, RSE::COMPOSITOR_EFFECT_FLAG_PROVIDES_AMBIENT_OCCLUSION)) {
 			if (r_ao_provider) {
 				if (r_ao_provider->is_valid() && *r_ao_provider != rid) {
+					p_render_data->render_buffers->clear_context(SNAME("compositor_ao"));
 					p_render_data->render_buffers->clear_context(SNAME("compositor_ao_history"));
 				}
 				*r_ao_provider = rid;
