@@ -60,12 +60,18 @@ private:
 	bool needs_motion_vectors = false;
 	bool needs_normal_roughness = false;
 	bool needs_separate_specular = false;
+	bool provides_ambient_occlusion = false; // lestoroer#compositor-ao
 
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 
 	void _call_render_callback(int p_effect_callback_type, const RenderData *p_render_data);
+
+	// lestoroer#compositor-ao
+	void _update_render_callback();
+	bool _call_ambient_occlusion(int p_callback_type, const RenderData *p_render_data);
+	GDVIRTUAL1R(bool, _render_ambient_occlusion, const RenderData *)
 
 	GDVIRTUAL2(_render_callback, int, const RenderData *)
 
@@ -92,6 +98,10 @@ public:
 
 	void set_needs_separate_specular(bool p_enabled);
 	bool get_needs_separate_specular() const;
+
+	// lestoroer#compositor-ao
+	void set_provides_ambient_occlusion(bool p_enabled);
+	bool get_provides_ambient_occlusion() const;
 
 	CompositorEffect();
 	~CompositorEffect();

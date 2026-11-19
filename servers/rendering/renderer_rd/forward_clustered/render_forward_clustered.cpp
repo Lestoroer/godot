@@ -769,7 +769,6 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		scene_state.ubo.ssao_light_affect = environment_get_ssao_direct_light_affect(p_render_data->environment);
 		uint32_t ss_flags = 0;
 		if (p_opaque_render_buffers) {
-			ss_flags |= environment_get_ssao_enabled(p_render_data->environment) ? (1 << 0) : 0;
 			ss_flags |= environment_get_ssil_enabled(p_render_data->environment) ? (1 << 1) : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? (1 << 2) : 0;
 
@@ -777,6 +776,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 				Ref<RenderBufferDataForwardClustered> rb_data;
 				if (rd->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
 					rb_data = rd->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+					ss_flags |= rb_data.is_valid() && rb_data->ambient_occlusion_valid ? (1 << 0) : 0; // lestoroer#compositor-ao
 					ss_flags |= (rb_data.is_valid() && !rb_data->ss_effects_data.ssr.half_size) ? (1 << 3) : 0;
 				}
 			}
@@ -2149,6 +2149,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 
+	// lestoroer#compositor-ao
+	// A pre-opaque effect that provides ambient occlusion replaces the built-in SSAO and writes its result to the SSAO buffer.
+	bool allow_ao_provider = depth_pre_pass && rb_data.is_valid() && p_render_data->environment.is_valid() && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_PROVIDES_AMBIENT_OCCLUSION, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	bool using_ssao = depth_pre_pass && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssao_enabled(p_render_data->environment);
 
 	if (depth_pre_pass) { //depth pre pass
@@ -2203,8 +2206,21 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			WARN_PRINT_ONCE("Pre opaque rendering effects can't access resolved depth buffers.");
 		}
 
+		// lestoroer#compositor-ao
+		if (allow_ao_provider && !rb->has_texture(RB_SCOPE_SSAO, RB_FINAL)) {
+			allow_ao_provider = rb->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1).is_valid();
+		}
+
 		RENDER_TIMESTAMP("Process Pre Opaque Compositor Effects");
-		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data);
+		const bool provided = _process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data, allow_ao_provider ? &rb_data->ambient_occlusion_provider : nullptr);
+		using_ssao = using_ssao && !provided;
+		if (rb_data.is_valid()) {
+			rb_data->ambient_occlusion_valid = provided || using_ssao;
+			if (!provided && rb_data->ambient_occlusion_provider.is_valid()) {
+				rb_data->ambient_occlusion_provider = RID();
+				rb->clear_context(SNAME("compositor_ao_history"));
+			}
+		}
 		// lestoroer#gi
 		surface_cache_gather_texture = SNAME("gather");
 		if (surface_cache_gather) {
@@ -2629,8 +2645,9 @@ void RenderForwardClustered::_render_buffers_debug_draw(const RenderDataRD *p_re
 
 	RID render_target = rb->get_render_target();
 
-	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SSAO && rb->has_texture(RB_SCOPE_SSAO, RB_FINAL)) {
-		RID final = rb->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, 0, 0);
+	// lestoroer#compositor-ao
+	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SSAO) {
+		RID final = rb_data->ambient_occlusion_valid && rb->has_texture(RB_SCOPE_SSAO, RB_FINAL) ? rb->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, 0, 0) : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 		Size2i rtsize = texture_storage->render_target_get_size(render_target);
 		copy_effects->copy_to_fb_rect(final, texture_storage->render_target_get_rd_framebuffer(render_target), Rect2(Vector2(), rtsize), false, true);
 	}

@@ -10,6 +10,13 @@
 		<link title="The Compositor">$DOCS_URL/tutorials/rendering/compositor.html</link>
 	</tutorials>
 	<methods>
+		<method name="_render_ambient_occlusion" qualifiers="virtual">
+			<return type="bool" />
+			<param index="0" name="render_data" type="RenderData" />
+			<description>
+				Called in Forward+ for the first enabled pre-opaque effect with [member provides_ambient_occlusion]. Return [code]true[/code] after writing every pixel of every view in [code]rb_ssao/final[/code] (R8_UNORM). Returning [code]false[/code] selects the environment's built-in SSAO or neutral occlusion for this frame. Additional providers are skipped. The renderer releases textures in [code]compositor_ao_history[/code] when no provider succeeds.
+			</description>
+		</method>
 		<method name="_render_callback" qualifiers="virtual">
 			<return type="void" />
 			<param index="0" name="effect_callback_type" type="int" />
@@ -68,6 +75,9 @@
 				return vec4(normalize(p_normal_roughness.xyz * 2.0 - 1.0) * 0.5 + 0.5, roughness);
 			}
 			[/codeblock]
+		</member>
+		<member name="provides_ambient_occlusion" type="bool" setter="set_provides_ambient_occlusion" getter="get_provides_ambient_occlusion">
+			Uses [method _render_ambient_occlusion] for pre-opaque AO in Forward+. Lighting uses the [Environment] SSAO light and channel affect settings.
 		</member>
 		<member name="needs_separate_specular" type="bool" setter="set_needs_separate_specular" getter="get_needs_separate_specular">
 			If [code]true[/code] this triggers specular data being rendered to a separate buffer and combined after effects have been applied, only applicable for the Forward+ renderer.

@@ -100,10 +100,16 @@ public:
 class RenderSceneBuffers : public RefCounted {
 	GDCLASS(RenderSceneBuffers, RefCounted);
 
+	RID render_camera; // lestoroer#compositor-ao
+
 protected:
 	static void _bind_methods();
 
 public:
+	// lestoroer#compositor-ao
+	void set_render_camera(RID p_camera) { render_camera = p_camera; }
+	RID get_render_camera() const { return render_camera; }
+
 	RenderSceneBuffers() {}
 	virtual ~RenderSceneBuffers() {}
 
