@@ -329,7 +329,9 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
-	p_viewport->render_buffers->set_render_camera(p_viewport->camera); // lestoroer#compositor-ao
+	if (p_viewport->render_buffers.is_valid()) { // lestoroer#compositor-ao
+		p_viewport->render_buffers->set_render_camera(p_viewport->camera);
+	}
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
