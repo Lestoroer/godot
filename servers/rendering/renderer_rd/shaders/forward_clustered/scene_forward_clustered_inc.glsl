@@ -219,6 +219,17 @@ layout(set = 0, binding = 7, std140) uniform DirectionalLights {
 }
 directional_lights;
 
+// lestoroer#sun
+struct SunRoom {
+	mat4 world_to_room;
+	vec4 inner_min;
+	vec4 inner_max;
+	vec4 walls;
+};
+layout(set = 0, binding = 21, std430) restrict readonly buffer SunRooms {
+	SunRoom data[];
+} sun_rooms;
+
 #define LIGHTMAP_FLAG_USE_DIRECTION 1
 #define LIGHTMAP_FLAG_USE_SPECULAR_DIRECTION 2
 

@@ -26,6 +26,8 @@
   [light_data_inc.glsl](../servers/rendering/renderer_rd/shaders/light_data_inc.glsl),
   [scene_forward_clustered.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl).
 
+- **Виртуальная оболочка для внутренних получателей прямого солнца в Forward+** — API в [rendering_server.h](../servers/rendering/rendering_server.h), данные комнат в [light_storage.cpp](../servers/rendering/renderer_rd/storage_rd/light_storage.cpp), пересечение луча в [sun_room_shell_inc.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/sun_room_shell_inc.glsl).
+
 - **Постоянная карта: единая точка учёта изменений кастеров, подвижные и неподвижные кастеры, устаревшие плитки, ограничение кадром камеры, шаги обновления** —
   [renderer_scene_cull_sun.cpp](../servers/rendering/renderer_scene_cull_sun.cpp),
   [renderer_scene_cull.cpp](../servers/rendering/renderer_scene_cull.cpp),

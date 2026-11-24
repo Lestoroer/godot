@@ -1214,6 +1214,9 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
+// lestoroer#sun
+#include "sun_room_shell_inc.glsl"
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp;
 
@@ -2621,6 +2624,13 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef USE_LIGHTMAP
 					}
 #endif
+
+					// lestoroer#sun: Choose the lit side of a boundary shared by a cap and an interior wall.
+					uint rooms_end = directional_lights.data[i].sun_rooms_end;
+					uint rooms_first = i == 0u ? 0u : directional_lights.data[i - 1u].sun_rooms_end;
+					if (rooms_end > rooms_first && shadow > 0.0 && sun_room_blocks(rooms_first, rooms_end, (inv_view_matrix * vec4(vertex + geo_normal * 0.0001, 1.0)).xyz, mat3(inv_view_matrix) * light_dir)) {
+						shadow = 0.0;
+					}
 
 #ifdef USE_VERTEX_LIGHTING
 					diffuse_light *= mix(1.0, shadow, diffuse_light_interp.a);
