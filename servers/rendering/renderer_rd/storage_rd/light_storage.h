@@ -58,7 +58,15 @@ private:
 	uint32_t max_cluster_elements = 512;
 
 	/* LIGHT */
+	// lestoroer#sun: std430 SunRoom in scene_forward_clustered_inc.glsl.
+	struct SunRoom {
+		float world_to_room[16];
+		float inner_min[4] = {};
+		float inner_max[4] = {};
+		float walls[4];
+	};
 	struct Light {
+		Vector<SunRoom> sun_rooms; // lestoroer#sun
 		RSE::LightType type;
 		float param[RSE::LIGHT_PARAM_MAX];
 		Color color = Color(1, 1, 1, 1);
@@ -215,7 +223,7 @@ private:
 		float fade_from;
 		float fade_to;
 		uint32_t sun_window_count; // lestoroer#sun
-		uint32_t pad;
+		uint32_t sun_rooms_end; // lestoroer#sun
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];
@@ -235,6 +243,10 @@ private:
 	uint32_t max_directional_lights;
 	DirectionalLightData *directional_lights = nullptr;
 	RID directional_light_buffer;
+	// lestoroer#sun
+	RID sun_rooms_buffer;
+	uint32_t sun_rooms_capacity = 1;
+	Vector<SunRoom> uploaded_sun_rooms;
 
 	/* REFLECTION PROBE */
 
@@ -527,6 +539,8 @@ public:
 	virtual void light_set_cull_mask(RID p_light, uint32_t p_mask) override;
 	virtual void light_set_distance_fade(RID p_light, bool p_enabled, float p_begin, float p_shadow, float p_length) override;
 	virtual void light_set_reverse_cull_face_mode(RID p_light, bool p_enabled) override;
+	// lestoroer#sun
+	virtual void light_directional_set_room_shells(RID p_light, const TypedArray<Transform3D> &p_room_frames, const TypedArray<AABB> &p_interiors, const PackedVector4Array &p_wall_thicknesses) override;
 	virtual void light_set_shadow_caster_mask(RID p_light, uint32_t p_caster_mask) override;
 	virtual uint32_t light_get_shadow_caster_mask(RID p_light) const override;
 	virtual void light_set_bake_mode(RID p_light, RSE::LightBakeMode p_bake_mode) override;
@@ -850,6 +864,7 @@ public:
 	RID get_omni_light_buffer() { return omni_light_buffer; }
 	RID get_spot_light_buffer() { return spot_light_buffer; }
 	RID get_area_light_buffer() { return area_light_buffer; }
+	RID get_sun_rooms_buffer() const { return sun_rooms_buffer; } // lestoroer#sun
 	RID get_directional_light_buffer() { return directional_light_buffer; }
 	uint32_t get_max_directional_lights() { return max_directional_lights; }
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {

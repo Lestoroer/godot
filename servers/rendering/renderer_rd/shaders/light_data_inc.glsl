@@ -73,7 +73,7 @@ struct DirectionalLightData {
 	float fade_from;
 	float fade_to;
 	uint sun_window_count; // lestoroer#sun
-	uint pad;
+	uint sun_rooms_end; // lestoroer#sun
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;

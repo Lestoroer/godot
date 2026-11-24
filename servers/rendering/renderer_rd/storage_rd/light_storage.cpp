@@ -325,6 +325,33 @@ void LightStorage::light_set_reverse_cull_face_mode(RID p_light, bool p_enabled)
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
 }
 
+// lestoroer#sun
+void LightStorage::light_directional_set_room_shells(RID p_light, const TypedArray<Transform3D> &p_room_frames, const TypedArray<AABB> &p_interiors, const PackedVector4Array &p_wall_thicknesses) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+	ERR_FAIL_COND(light->type != RSE::LIGHT_DIRECTIONAL);
+	ERR_FAIL_COND(p_interiors.size() != p_room_frames.size() || p_interiors.size() != p_wall_thicknesses.size());
+	Vector<SunRoom> rooms;
+	rooms.resize(p_interiors.size());
+	for (int i = 0; i < rooms.size(); i++) {
+		const Transform3D frame = p_room_frames[i];
+		const AABB interior = p_interiors[i];
+		const Vector4 walls = p_wall_thicknesses[i];
+		ERR_FAIL_COND(!frame.is_finite() || Math::is_zero_approx(frame.basis.determinant()) || !interior.is_finite() || !interior.has_volume());
+		SunRoom &room = rooms.write[i];
+		MaterialStorage::store_transform(frame.affine_inverse(), room.world_to_room);
+		for (int axis = 0; axis < 3; axis++) {
+			room.inner_min[axis] = interior.position[axis];
+			room.inner_max[axis] = interior.get_end()[axis];
+		}
+		for (int side = 0; side < 4; side++) {
+			ERR_FAIL_COND(!Math::is_finite(walls[side]) || walls[side] < 0);
+			room.walls[side] = walls[side];
+		}
+	}
+	light->sun_rooms = rooms;
+}
+
 void LightStorage::light_set_shadow_caster_mask(RID p_light, uint32_t p_caster_mask) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -636,6 +663,10 @@ void LightStorage::light_instance_mark_visible(RID p_light_instance) {
 /* LIGHT DATA */
 
 void LightStorage::free_light_data() {
+	if (sun_rooms_buffer.is_valid()) { // lestoroer#sun
+		RD::get_singleton()->free_rid(sun_rooms_buffer);
+		sun_rooms_buffer = RID();
+	}
 	if (directional_light_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(directional_light_buffer);
 		directional_light_buffer = RID();
@@ -712,6 +743,7 @@ void LightStorage::set_max_lights(const uint32_t p_max_lights) {
 	uint32_t directional_light_buffer_size = max_directional_lights * sizeof(DirectionalLightData);
 	directional_lights = memnew_arr(DirectionalLightData, max_directional_lights);
 	directional_light_buffer = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
+	sun_rooms_buffer = RD::get_singleton()->storage_buffer_create(sun_rooms_capacity * sizeof(SunRoom)); // lestoroer#sun
 }
 
 void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const PagedArray<RID> &p_lights, const Transform3D &p_camera_transform, RID p_shadow_atlas, bool p_using_shadows, uint32_t &r_directional_light_count, uint32_t &r_positional_light_count, bool &r_directional_light_soft_shadows) {
@@ -720,6 +752,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	Transform3D inverse_transform = p_camera_transform.affine_inverse();
 
+	Vector<SunRoom> sun_rooms; // lestoroer#sun
 	r_directional_light_count = 0;
 	r_positional_light_count = 0;
 
@@ -745,6 +778,13 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				}
 
 				DirectionalLightData &light_data = directional_lights[r_directional_light_count];
+				// lestoroer#sun: Each viewport sees only the shells of its own lights.
+				if (sun_rooms.is_empty()) {
+					sun_rooms = light->sun_rooms;
+				} else {
+					sun_rooms.append_array(light->sun_rooms);
+				}
+				light_data.sun_rooms_end = sun_rooms.size();
 
 				Transform3D light_transform = light_instance->transform;
 
@@ -1285,6 +1325,17 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		RD::get_singleton()->buffer_update(area_light_buffer, 0, sizeof(LightData) * area_light_count, area_lights);
 	}
 
+	// lestoroer#sun
+	if (!sun_rooms.is_empty() && (sun_rooms.size() != uploaded_sun_rooms.size() || (sun_rooms.ptr() != uploaded_sun_rooms.ptr() && memcmp(sun_rooms.ptr(), uploaded_sun_rooms.ptr(), sun_rooms.size() * sizeof(SunRoom)) != 0))) {
+		if (uint32_t(sun_rooms.size()) > sun_rooms_capacity) {
+			sun_rooms_capacity = Math::next_power_of_2(uint32_t(sun_rooms.size()));
+			RD::get_singleton()->free_rid(sun_rooms_buffer);
+			sun_rooms_buffer = RD::get_singleton()->storage_buffer_create(sun_rooms_capacity * sizeof(SunRoom));
+			RendererSceneRenderRD::get_singleton()->base_uniforms_changed();
+		}
+		RD::get_singleton()->buffer_update(sun_rooms_buffer, 0, sun_rooms.size() * sizeof(SunRoom), sun_rooms.ptr());
+		uploaded_sun_rooms = sun_rooms;
+	}
 	if (r_directional_light_count) {
 		RD::get_singleton()->buffer_update(directional_light_buffer, 0, sizeof(DirectionalLightData) * r_directional_light_count, directional_lights);
 	}

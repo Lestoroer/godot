@@ -2160,6 +2160,16 @@
 				Sets the shadow mode for this directional light. Equivalent to [member DirectionalLight3D.directional_shadow_mode].
 			</description>
 		</method>
+		<method name="light_directional_set_room_shells">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="room_frames" type="Transform3D[]" />
+			<param index="2" name="interiors" type="AABB[]" />
+			<param index="3" name="wall_thicknesses" type="PackedVector4Array" />
+			<description>
+				Forward+ directional sun occlusion for cutaway rooms. Each local interior box has a world transform and wall thicknesses in -X, +X, -Z, +Z order. Zero marks a cutaway side. Interior receivers are shadowed by the virtual roof and exposed cutaway sides. Empty arrays clear the shells.
+			</description>
+		</method>
 		<method name="light_directional_set_sky_mode">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />
