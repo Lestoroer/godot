@@ -55,19 +55,22 @@ void AccelerationWorld::remove(RID p_source) {
 	instances.resize(last);
 	owners.resize(last);
 	owner_indices.erase(p_source);
+	structure_dirty = true;
 }
 
-void AccelerationWorld::write_instance(int p_index, const InstanceDesc &p_desc) {
+bool AccelerationWorld::write_instance(int p_index, const InstanceDesc &p_desc) {
 	RD::AccelerationStructureInstance &instance = instances[p_index];
+	const BitField<RD::AccelerationStructureInstanceFlagBits> new_flags = RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT |
+			(p_desc.opaque ? RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT : RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_OPAQUE_BIT);
+	const bool layout_changed = instance.blas != p_desc.blas || instance.id != p_desc.first_surface || instance.flags != new_flags;
 	instance.blas = p_desc.blas;
 	instance.id = p_desc.first_surface;
 	instance.transform = p_desc.transform;
-	instance.flags = RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT |
-			(p_desc.opaque ? RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT : RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_OPAQUE_BIT);
+	instance.flags = new_flags;
+	return layout_changed;
 }
 
-bool AccelerationWorld::rebuild(RD *p_device, InstanceResolver p_resolve, const void *p_ctx, double &r_tlas_ms, int64_t &r_tlas_builds) {
-	++r_tlas_builds;
+bool AccelerationWorld::rebuild(RD *p_device, InstanceResolver p_resolve, const void *p_ctx, double &r_tlas_ms, int64_t &r_tlas_builds, int64_t &r_tlas_refits) {
 	uint64_t start = OS::get_singleton()->get_ticks_usec();
 	for (RID source : pending_add) {
 		if (owner_indices.has(source)) {
@@ -82,6 +85,7 @@ bool AccelerationWorld::rebuild(RD *p_device, InstanceResolver p_resolve, const 
 		owners.push_back(source);
 		owner_indices.insert(source, index);
 		write_instance(index, desc);
+		structure_dirty = true;
 	}
 	for (const KeyValue<RID, bool> &entry : pending_update) {
 		const int *found = owner_indices.getptr(entry.key);
@@ -90,7 +94,9 @@ bool AccelerationWorld::rebuild(RD *p_device, InstanceResolver p_resolve, const 
 		}
 		InstanceDesc desc;
 		if (p_resolve(p_ctx, entry.key, desc)) {
-			write_instance(*found, desc);
+			if (write_instance(*found, desc)) {
+				structure_dirty = true;
+			}
 		}
 	}
 	pending_add.clear();
@@ -101,9 +107,21 @@ bool AccelerationWorld::rebuild(RD *p_device, InstanceResolver p_resolve, const 
 			p_device->free_rid(tlas);
 		}
 		capacity = Math::nearest_power_of_2_templated(instances.size());
-		tlas = p_device->tlas_create(capacity, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
+		tlas = p_device->tlas_create(capacity, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT | RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+		structure_dirty = true;
 	}
-	const bool ok = tlas.is_valid() && p_device->tlas_build(tlas, instances) == OK;
+	const bool use_refit = !structure_dirty && tlas.is_valid() && !instances.is_empty() && refit_count < MAX_REFITS_BEFORE_REBUILD;
+	const bool ok = tlas.is_valid() && p_device->tlas_build(tlas, instances, use_refit) == OK;
+	if (ok) {
+		if (use_refit) {
+			++refit_count;
+			++r_tlas_refits;
+		} else {
+			refit_count = 0;
+			structure_dirty = false;
+			++r_tlas_builds;
+		}
+	}
 	r_tlas_ms += milliseconds(start);
 	return ok;
 }
@@ -114,6 +132,8 @@ void AccelerationWorld::clear(RD *p_device) {
 	}
 	tlas = RID();
 	capacity = 0;
+	structure_dirty = true;
+	refit_count = 0;
 	instances.clear();
 	owners.clear();
 	owner_indices.clear();

@@ -2817,6 +2817,20 @@ bool MaterialStorage::material_is_surface_cache_two_sided(RID p_material) {
 	return two_sided || (material->next_pass.is_valid() && material_is_surface_cache_two_sided(material->next_pass));
 }
 
+bool MaterialStorage::material_is_surface_cache_opaque(RID p_material) {
+	if (p_material.is_null()) {
+		return true;
+	}
+	Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader || !material->shader->data) {
+		return false;
+	}
+	if (!material->shader->data->is_surface_cache_presentation() && !material->shader->data->is_surface_cache_opaque()) {
+		return false;
+	}
+	return material->next_pass.is_null() || material_is_surface_cache_opaque(material->next_pass);
+}
+
 void MaterialStorage::MaterialData::surface_texture_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker) {
 	MaterialData *data = static_cast<MaterialData *>(p_tracker->userdata);
 	Material *material = MaterialStorage::get_singleton()->get_material(data->self);

@@ -1735,6 +1735,7 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	p_render_data->scene_data->surface_cache_enabled = surface_cache_buffers.size() == 2; // lestoroer#gi
 	scene_state.used_uniform_buffer_count = 0;
+	surface_cache_capture_ubos.clear();
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -3121,7 +3122,7 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 
 // lestoroer#gi
 void RenderForwardClustered::surface_cache_capture(RenderGeometryInstance *p_source, RenderGeometryInstance *p_chart, RID p_framebuffer, const Rect2i &p_region) {
-	const bool profiling = OS::get_singleton()->get_environment("SURFACE_CACHE_PROFILE_STARTUP") == "1";
+	static const bool profiling = OS::get_singleton()->get_environment("SURFACE_CACHE_PROFILE_STARTUP") == "1";
 	uint64_t started = profiling ? OS::get_singleton()->get_ticks_usec() : 0, stage = started;
 	Dictionary stages;
 	auto stamp = [&](const char *name) {
@@ -3171,7 +3172,21 @@ void RenderForwardClustered::surface_cache_capture(RenderGeometryInstance *p_sou
 	stamp("enable_shaders");
 	_update_render_base_uniform_set();
 	stamp("base_uniform");
-	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, RD::get_singleton()->framebuffer_get_size(p_framebuffer), p_region.size, Color());
+	const Size2i fb_size = RD::get_singleton()->framebuffer_get_size(p_framebuffer);
+	if (scene_state.used_uniform_buffer_count == 0 || surface_cache_capture_time != time || surface_cache_capture_time_step != time_step) {
+		surface_cache_capture_ubos.clear();
+		surface_cache_capture_time = time;
+		surface_cache_capture_time_step = time_step;
+	}
+	const uint64_t ubo_key = (uint64_t(uint16_t(fb_size.x)) << 48) | (uint64_t(uint16_t(fb_size.y)) << 32) |
+			(uint64_t(uint16_t(p_region.size.x)) << 16) | uint64_t(uint16_t(p_region.size.y));
+	uint32_t uniform_buffer_index = 0;
+	if (const uint32_t *cached_ubo = surface_cache_capture_ubos.getptr(ubo_key)) {
+		uniform_buffer_index = *cached_ubo;
+	} else {
+		uniform_buffer_index = _setup_environment(&render_data, true, fb_size, p_region.size, Color());
+		surface_cache_capture_ubos.insert(ubo_key, uniform_buffer_index);
+	}
 	stamp("environment");
 	_fill_render_list(RENDER_LIST_SURFACE_CACHE_CAPTURE, &render_data, PASS_MODE_DEPTH_MATERIAL);
 	render_list[RENDER_LIST_SURFACE_CACHE_CAPTURE].sort_by_key();
@@ -3181,7 +3196,7 @@ void RenderForwardClustered::surface_cache_capture(RenderGeometryInstance *p_sou
 	RID uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SURFACE_CACHE_CAPTURE, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), uniform_buffer_index);
 	RenderListParameters params(render_list[RENDER_LIST_SURFACE_CACHE_CAPTURE].elements.ptr(), render_list[RENDER_LIST_SURFACE_CACHE_CAPTURE].element_info.ptr(), render_list[RENDER_LIST_SURFACE_CACHE_CAPTURE].elements.size(), false, PASS_MODE_DEPTH_MATERIAL, 0, true, false, uniform_set);
 	params.capture_geometry = chart;
-	Vector<Color> clear = { Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0) };
+	static const Vector<Color> clear = { Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0) };
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear, 0.0f, 0, p_region);
 	params.force_wireframe = false;
 	params.uv_offset = Vector2();

@@ -9,6 +9,8 @@
   [surface_cache_changes.h](../modules/interior_surface_cache/surface_cache_changes.h),
   [surface_cache_lights.cpp](../modules/interior_surface_cache/surface_cache_lights.cpp),
   [surface_cache_lights.h](../modules/interior_surface_cache/surface_cache_lights.h),
+  [surface_cache_moved.cpp](../modules/interior_surface_cache/surface_cache_moved.cpp),
+  [surface_cache_moved.h](../modules/interior_surface_cache/surface_cache_moved.h),
   [surface_cache_tlas.cpp](../modules/interior_surface_cache/surface_cache_tlas.cpp),
   [surface_cache_tlas.h](../modules/interior_surface_cache/surface_cache_tlas.h).
 

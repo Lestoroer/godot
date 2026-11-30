@@ -1340,7 +1340,9 @@ private:
 		HashSet<RID> untracked_buffers;
 
 		// --- Top Level ---
+		BitField<AccelerationStructureFlagBits> flags = {};
 		uint32_t max_instance_count = 0;
+		uint32_t built_instance_count = 0;
 
 		struct InstanceBuffer {
 			RDD::BufferID driver_id;
@@ -1386,7 +1388,7 @@ public:
 	};
 
 	Error blas_build(RID p_blas, bool p_keep_build_memory = true); // Fork(Lestoroer): build memory flag.
-	Error tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances);
+	Error tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances, bool p_update = false); // lestoroer#ray-query
 
 private:
 	/**********************************/

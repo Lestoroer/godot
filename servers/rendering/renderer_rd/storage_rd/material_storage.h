@@ -84,6 +84,7 @@ public:
 		virtual bool has_shader_displacement() const { return false; }
 		virtual bool is_surface_cache_global_invariant() const { return false; }
 		virtual bool is_surface_cache_presentation() const { return false; }
+		virtual bool is_surface_cache_opaque() const { return false; }
 		virtual bool casts_shadows() const = 0;
 		virtual bool depth_pass_reads_parameters() const { return false; } // lestoroer#sun
 		virtual RenderingServerTypes::ShaderNativeSourceCode get_native_source_code() const = 0;
@@ -507,6 +508,7 @@ public:
 	bool material_has_shader_displacement(RID p_material) override;
 	bool material_is_surface_cache_presentation(RID p_material) override;
 	bool material_is_surface_cache_two_sided(RID p_material) override;
+	bool material_is_surface_cache_opaque(RID p_material) override;
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;

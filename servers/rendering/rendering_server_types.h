@@ -242,6 +242,7 @@ struct SurfaceCacheChange {
 	Transform3D transform;
 	AABB bounds;
 	PackedInt32Array surface_sides;
+	PackedByteArray surface_opaque;
 	RSE::LightType light_type = RSE::LIGHT_DIRECTIONAL;
 	Color color;
 	float light_params[RSE::LIGHT_PARAM_MAX] = {};
