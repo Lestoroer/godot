@@ -898,8 +898,14 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						light_data.shadow_split_offsets[j] = split;
 						float bias_scale = light_instance->shadow_transform[j].bias_scale * light_data.soft_shadow_scale;
 						light_data.shadow_bias[j] = light->param[RSE::LIGHT_PARAM_SHADOW_BIAS] / 100.0 * bias_scale;
+						// lestoroer#sun: На 16-битной глубине на большой сцене смещение не меньше двух шагов квантования D16.
+						if (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_CASTER_BOUNDS && directional_shadow.use_16_bits && light->param[RSE::LIGHT_PARAM_SHADOW_BIAS] > 0.0f) {
+							const float depth_floor = light_instance->shadow_transform[j].farplane * (2.0f / 65535.0f);
+							light_data.shadow_bias[j] = MAX(light_data.shadow_bias[j], depth_floor);
+						}
 						light_data.shadow_normal_bias[j] = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * light_instance->shadow_transform[j].shadow_texel_size;
-						light_data.shadow_transmittance_bias[j] = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] / 100.0 * bias_scale;
+						const float transmittance_bias_scale = (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_CASTER_BOUNDS ? light_instance->shadow_transform[j].farplane : light_instance->shadow_transform[j].bias_scale) * light_data.soft_shadow_scale; // lestoroer#sun
+						light_data.shadow_transmittance_bias[j] = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] / 100.0 * transmittance_bias_scale;
 						light_data.shadow_z_range[j] = light_instance->shadow_transform[j].farplane;
 						light_data.shadow_range_begin[j] = light_instance->shadow_transform[j].range_begin;
 						RendererRD::MaterialStorage::store_camera(shadow_mtx, light_data.shadow_matrices[j]);
@@ -2896,6 +2902,12 @@ bool LightStorage::directional_shadow_claim_persistent(RID p_world) {
 	}
 	directional_shadow.persistent_owner = p_world;
 	return false;
+}
+
+void LightStorage::directional_shadow_release_persistent_if_owner(RID p_world) {
+	if (directional_shadow.persistent_owner == p_world) {
+		directional_shadow.persistent_owner = RID();
+	}
 }
 
 static void _create_directional_shadow_layer(RD::DataFormat p_format, int p_size, RID &r_depth, RID &r_fb) {

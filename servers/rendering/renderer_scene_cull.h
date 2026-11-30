@@ -1318,6 +1318,7 @@ public:
 	void _sun_caster_bounds_follow_direction(SunCasterBounds &r_bounds, const Scenario *p_scenario, const Basis &p_light_basis) const;
 	void _sun_map_update_frame(SunMapFrame &r_frame, SunCasterBounds &r_bounds, const Instance *p_light, bool p_pack, const Scenario *p_scenario) const;
 	void _sun_map_activate(Scenario *p_scenario, RID p_light_instance, uint32_t p_caster_mask);
+	void _sun_map_deactivate(Scenario *p_scenario);
 	SunMapFrame _sun_map_update_region(Scenario *p_scenario, Instance *p_light, const Basis &p_light_basis, bool p_first_fit, bool p_direction_changed, int p_current_roll);
 	SunGroupsChange _sun_map_grow_for_changes(SunCasterBounds &r_bounds, const SunMapFrame &p_frame, const Scenario *p_scenario) const;
 	bool _sun_map_shrink(SunCasterBounds &r_bounds, Scenario *p_scenario, const Instance *p_light, const SunMapFrame &p_frame) const;
@@ -1327,7 +1328,7 @@ public:
 	static void _sun_map_mark_changed_casters(Scenario *p_scenario, uint32_t p_caster_mask, uint64_t p_now);
 	bool _sun_map_mark_dynamic_casters(SunMapCache &r_cache, uint64_t p_now);
 	void _sun_setup_window_shadows(int p_shadow_index, const Instance *p_light, const SunMapFrame &p_frame, bool p_reuse, bool p_use_windows, const Transform3D &p_cam_transform);
-	RendererSceneRender::RenderShadowData &_sun_map_add_step(RendererSceneRender::SunMapStep::Target p_target, RID p_light_instance, const SunMapFrame &p_frame, int p_window);
+	RendererSceneRender::RenderShadowData *_sun_map_add_step(RendererSceneRender::SunMapStep::Target p_target, RID p_light_instance, const SunMapFrame &p_frame, int p_window);
 	void _sun_map_build_steps(Scenario *p_scenario, Instance *p_light, const Transform3D &p_cam_transform, const Projection &p_cam_projection);
 	void _sun_map_restart_window(Scenario *p_scenario, RID p_light_instance, int p_window, const SunTileMask &p_window_view, uint32_t p_caster_mask);
 	void _sun_map_redraw_stale_tiles(Scenario *p_scenario, RID p_light_instance, int p_window, const SunTileMask &p_window_view, uint32_t p_caster_mask);

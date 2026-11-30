@@ -1223,6 +1223,8 @@ public:
 
 	// lestoroer#sun
 	virtual bool directional_shadow_claim_persistent(RID p_world) override;
+	virtual void directional_shadow_release_persistent_if_owner(RID p_world) override;
+	virtual bool directional_shadow_is_created() const override { return directional_shadow.depth.is_valid(); }
 	virtual Dictionary directional_shadow_debug_get_textures() override;
 	virtual void light_instance_set_sun_windows(RID p_light_instance, int p_count, const Rect2 *p_atlas_rects, const Rect2 *p_read_rects) override;
 	_FORCE_INLINE_ void directional_shadow_release_persistent() { directional_shadow.persistent_owner = RID(); }

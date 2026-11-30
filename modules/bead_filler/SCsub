@@ -1,0 +1,9 @@
+#!/usr/bin/env python
+# lestoroer#bead-filler
+from misc.utility.scons_hints import *
+
+Import("env")
+Import("env_modules")
+
+env_bead_filler = env_modules.Clone()
+env_bead_filler.add_source_files(env.modules_sources, "*.cpp")

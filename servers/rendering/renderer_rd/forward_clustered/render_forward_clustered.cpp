@@ -2686,12 +2686,13 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			light_storage->light_instance_set_shadow_pass(p_light, get_scene_pass());
 		}
 
-		// lestoroer#sun: Карта по кастерам не зависит от камеры, значит и выбор LOD в ней не должен.
-		if (light_storage->light_directional_get_shadow_mode(base) == RSE::LIGHT_DIRECTIONAL_SHADOW_CASTER_BOUNDS) {
+		// lestoroer#sun: Карта по кастерам не зависит от камеры (LOD0) и уже накрывает все кастеры по глубине (без pancake).
+		const bool caster_bounds = light_storage->light_directional_get_shadow_mode(base) == RSE::LIGHT_DIRECTIONAL_SHADOW_CASTER_BOUNDS;
+		if (caster_bounds) {
 			p_screen_mesh_lod_threshold = 0.0;
 		}
 
-		use_pancake = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
+		use_pancake = !caster_bounds && light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
 		light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
 		light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 
@@ -2988,7 +2989,8 @@ void RenderForwardClustered::_render_shadow_end() {
 			const Vector3 size(sun_step.copy_static_rect.size.x, sun_step.copy_static_rect.size.y, 1);
 			RD::get_singleton()->texture_copy(light_storage->directional_shadow_get_static_texture(), light_storage->directional_shadow_get_texture(), position, position, size, 0, 0, 0, 0);
 		}
-		if (sun_step.clear_rect.has_area()) {
+		const bool merge_clear = sun_step.clear_rect.has_area() && shadow_pass.element_count > 0 && sun_step.clear_rect == Rect2i(shadow_pass.rect);
+		if (sun_step.clear_rect.has_area() && !merge_clear) {
 			RD::get_singleton()->draw_list_begin(shadow_pass.framebuffer, RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f, 0, sun_step.clear_rect);
 			RD::get_singleton()->draw_list_end();
 		}
@@ -2997,7 +2999,7 @@ void RenderForwardClustered::_render_shadow_end() {
 		}
 
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
-		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect, sun_step.scissor); // lestoroer#sun
+		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, (shadow_pass.clear_depth || merge_clear) ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect, sun_step.scissor); // lestoroer#sun
 	}
 	// lestoroer#sun
 	if (measured_pass_count > 0 && measured_pass_count == scene_state.shadow_passes.size()) {

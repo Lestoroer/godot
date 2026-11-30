@@ -32,7 +32,6 @@
 
 #include "renderer_scene_cull.h"
 
-#include "core/math/geometry_3d.h"
 #include "servers/rendering/renderer_compositor.h"
 
 // lestoroer#sun
@@ -275,9 +274,23 @@ static bool _sun_pack_tiles(const Vector2i *p_sizes, int p_count, Rect2i *r_tile
 // Один размер текселя на всю карту: предмет, перешедший из окна в окно, не меняет резкость тени.
 static real_t _sun_pack_windows(const Vector2 *p_plane_sizes, int p_count, real_t p_margin_texels, int p_map_size, Rect2i *r_tiles) {
 	static constexpr int SEARCH_STEPS = 20;
-	const real_t tile = p_map_size / SunTileMask::SIZE;
+	static constexpr int MAX_GROW_STEPS = 128;
+	const real_t tile = real_t(p_map_size) / SunTileMask::SIZE;
+	if (p_map_size <= 0 || tile <= 0.0) {
+		return Math::INF;
+	}
 	// Плюс тексель на сдвиг центра окна к сетке текселей.
 	const real_t ring = (p_margin_texels * SUN_RING_MARGINS_MANY_WINDOWS + 1.0) * 2.0;
+
+	// Проверка, помещаются ли даже минимальные поля всех окон в атлас.
+	Vector2i sizes[RendererSceneCull::SUN_MAX_WINDOWS];
+	const int min_tile_side = MAX(1, int(Math::ceil(ring / tile)));
+	for (int i = 0; i < p_count; i++) {
+		sizes[i] = Vector2i(min_tile_side, min_tile_side);
+	}
+	if (!_sun_pack_tiles(sizes, p_count, r_tiles)) {
+		return Math::INF;
+	}
 
 	const auto tiles_at = [&](real_t p_texel, Vector2i *r_sizes) {
 		for (int i = 0; i < p_count; i++) {
@@ -295,9 +308,11 @@ static real_t _sun_pack_windows(const Vector2 *p_plane_sizes, int p_count, real_
 	}
 	real_t low = Math::sqrt(total_area) / p_map_size;
 	// Все окна в один ряд помещаются заведомо, если оставить место на поля и округление до плиток.
-	real_t high = MAX(total_width, tallest) / MAX(p_map_size - p_count * (ring + tile), tile);
+	real_t high = MAX(total_width, tallest) / MAX(real_t(p_map_size) - p_count * (ring + tile), tile);
+	if (high < low) {
+		high = MAX(low, (real_t)1e-4);
+	}
 
-	Vector2i sizes[RendererSceneCull::SUN_MAX_WINDOWS];
 	for (int step = 0; step < SEARCH_STEPS; step++) {
 		const real_t middle = (low + high) * 0.5;
 		tiles_at(middle, sizes);
@@ -308,8 +323,12 @@ static real_t _sun_pack_windows(const Vector2 *p_plane_sizes, int p_count, real_
 		}
 	}
 	tiles_at(high, sizes);
+	int grow_steps = 0;
 	while (!_sun_pack_tiles(sizes, p_count, r_tiles)) {
-		high *= 1.05;
+		if (++grow_steps > MAX_GROW_STEPS || !Math::is_finite(high)) {
+			return Math::INF;
+		}
+		high *= grow_steps > 16 ? 1.5 : 1.05;
 		tiles_at(high, sizes);
 	}
 	return high;
@@ -318,7 +337,9 @@ static real_t _sun_pack_windows(const Vector2 *p_plane_sizes, int p_count, real_
 // lestoroer#sun: Тексель при таких размерах групп в плоскости солнца.
 static real_t _sun_windows_texel(const Vector2 *p_plane_sizes, int p_count, real_t p_margin_texels, int p_map_size) {
 	if (p_count == 1) {
-		return MAX(MAX(p_plane_sizes[0].x, p_plane_sizes[0].y), RendererSceneCull::SUN_MIN_WINDOW_METERS) / (p_map_size - p_margin_texels * SUN_RING_MARGINS_ONE_WINDOW * 2.0);
+		// Плюс тексель на сдвиг центра окна к сетке текселей — как у многооконной раскладки.
+		const real_t ring = (p_margin_texels * SUN_RING_MARGINS_ONE_WINDOW + 1.0) * 2.0;
+		return MAX(MAX(p_plane_sizes[0].x, p_plane_sizes[0].y), RendererSceneCull::SUN_MIN_WINDOW_METERS) / MAX(real_t(p_map_size) - ring, (real_t)1.0);
 	}
 	Vector2 sizes[RendererSceneCull::SUN_MAX_WINDOWS];
 	Rect2i tiles[RendererSceneCull::SUN_MAX_WINDOWS];
@@ -365,14 +386,6 @@ struct SunFitGroup {
 	LocalVector<uint32_t> members;
 };
 
-struct SunFitGroupLarger {
-	_FORCE_INLINE_ bool operator()(const SunFitGroup &p_a, const SunFitGroup &p_b) const {
-		const Vector2 size_a = p_a.max - p_a.min;
-		const Vector2 size_b = p_b.max - p_b.min;
-		return size_a.x * size_a.y > size_b.x * size_b.y;
-	}
-};
-
 // lestoroer#sun
 static real_t _sun_fit_groups_texel(const LocalVector<SunFitGroup> &p_groups, real_t p_margin_texels, int p_map_size) {
 	Vector2 sizes[RendererSceneCull::SUN_MAX_WINDOWS];
@@ -404,56 +417,87 @@ struct SunFitInterval {
 };
 
 // lestoroer#sun
-static void _sun_fit_add_widest_cut(LocalVector<SunFitCut> &r_cuts, uint32_t p_group, int p_axis, const LocalVector<SunFitGroup> &p_groups, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max) {
+static void _sun_fit_add_widest_cut(LocalVector<SunFitCut> &r_cuts, LocalVector<SunFitInterval> &r_intervals, uint32_t p_group, int p_axis, const LocalVector<SunFitGroup> &p_groups, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max) {
 	// Зазор, меньше которого отдельное окно ничего не даёт: у каждого окна свои поля.
 	static constexpr real_t MIN_GAP_METERS = 0.1;
 
 	const LocalVector<uint32_t> &members = p_groups[p_group].members;
-	LocalVector<SunFitInterval> intervals;
-	intervals.resize(members.size());
-	for (uint32_t i = 0; i < members.size(); i++) {
-		intervals[i].from = p_rect_min[members[i]][p_axis];
-		intervals[i].to = p_rect_max[members[i]][p_axis];
+	if (members.size() < 2) {
+		return;
 	}
-	intervals.sort();
+	r_intervals.resize(members.size());
+	for (uint32_t i = 0; i < members.size(); i++) {
+		r_intervals[i].from = p_rect_min[members[i]][p_axis];
+		r_intervals[i].to = p_rect_max[members[i]][p_axis];
+	}
+	r_intervals.sort();
 
 	SunFitCut cut;
 	cut.group = p_group;
 	cut.axis = p_axis;
-	real_t reached = intervals[0].to;
-	for (uint32_t i = 1; i < intervals.size(); i++) {
-		const real_t gap = intervals[i].from - reached;
+	real_t reached = r_intervals[0].to;
+	for (uint32_t i = 1; i < r_intervals.size(); i++) {
+		const real_t gap = r_intervals[i].from - reached;
 		if (gap > cut.width) {
 			cut.width = gap;
 			cut.position = reached + gap * 0.5;
 		}
-		reached = MAX(reached, intervals[i].to);
+		reached = MAX(reached, r_intervals[i].to);
 	}
 	if (cut.width >= MIN_GAP_METERS) {
 		r_cuts.push_back(cut);
 	}
 }
 
+// lestoroer#sun: Оценка текселя после пробного разреза без копирования списков кастеров.
+static real_t _sun_fit_trial_cut_texel(const LocalVector<SunFitGroup> &p_groups, const SunFitCut &p_cut, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max, real_t p_margin_texels, int p_map_size) {
+	Vector2 first_min(Math::INF, Math::INF);
+	Vector2 first_max(-Math::INF, -Math::INF);
+	Vector2 second_min(Math::INF, Math::INF);
+	Vector2 second_max(-Math::INF, -Math::INF);
+	for (const uint32_t member : p_groups[p_cut.group].members) {
+		if (p_rect_max[member][p_cut.axis] <= p_cut.position) {
+			first_min = first_min.min(p_rect_min[member]);
+			first_max = first_max.max(p_rect_max[member]);
+		} else {
+			second_min = second_min.min(p_rect_min[member]);
+			second_max = second_max.max(p_rect_max[member]);
+		}
+	}
+	Vector2 sizes[RendererSceneCull::SUN_MAX_WINDOWS];
+	for (uint32_t i = 0; i < p_groups.size(); i++) {
+		sizes[i] = i == p_cut.group ? (first_max - first_min) : (p_groups[i].max - p_groups[i].min);
+	}
+	sizes[p_groups.size()] = second_max - second_min;
+	return _sun_windows_texel(sizes, p_groups.size() + 1, p_margin_texels, p_map_size);
+}
+
 // lestoroer#sun
 static void _sun_fit_apply_cut(LocalVector<SunFitGroup> &r_groups, const SunFitCut &p_cut, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max) {
-	const SunFitGroup whole = r_groups[p_cut.group];
-	SunFitGroup first;
+	SunFitGroup &first = r_groups[p_cut.group];
 	SunFitGroup second;
 	first.min = second.min = Vector2(Math::INF, Math::INF);
 	first.max = second.max = Vector2(-Math::INF, -Math::INF);
-	for (const uint32_t member : whole.members) {
-		SunFitGroup &target = p_rect_max[member][p_cut.axis] <= p_cut.position ? first : second;
-		target.members.push_back(member);
-		target.min = target.min.min(p_rect_min[member]);
-		target.max = target.max.max(p_rect_max[member]);
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < first.members.size(); i++) {
+		const uint32_t member = first.members[i];
+		if (p_rect_max[member][p_cut.axis] <= p_cut.position) {
+			first.members[kept++] = member;
+			first.min = first.min.min(p_rect_min[member]);
+			first.max = first.max.max(p_rect_max[member]);
+		} else {
+			second.members.push_back(member);
+			second.min = second.min.min(p_rect_min[member]);
+			second.max = second.max.max(p_rect_max[member]);
+		}
 	}
-	r_groups[p_cut.group] = first;
+	first.members.resize(kept);
 	r_groups.push_back(second);
 }
 
 // lestoroer#sun: Делит кастеры на группы по зазорам в плоскости солнца: разнесённые постройки не затеняют друг друга.
 // Разрез принимается, только если заметно улучшает тексель: каждое окно платит полями и округлением до плиток.
-static void _sun_fit_cut_groups(LocalVector<SunFitGroup> &r_groups, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max, int p_max_groups, real_t p_margin_texels, int p_map_size) {
+static void _sun_fit_cut_groups(LocalVector<SunFitGroup> &r_groups, LocalVector<SunFitInterval> &r_intervals, const LocalVector<Vector2> &p_rect_min, const LocalVector<Vector2> &p_rect_max, int p_max_groups, real_t p_margin_texels, int p_map_size) {
 	static constexpr real_t CUT_GAIN = 0.98;
 
 	r_groups.clear();
@@ -469,20 +513,19 @@ static void _sun_fit_cut_groups(LocalVector<SunFitGroup> &r_groups, const LocalV
 	}
 
 	real_t texel = _sun_fit_groups_texel(r_groups, p_margin_texels, p_map_size);
+	LocalVector<SunFitCut> cuts;
 	while (int(r_groups.size()) < p_max_groups) {
-		LocalVector<SunFitCut> cuts;
+		cuts.clear();
 		for (uint32_t group = 0; group < r_groups.size(); group++) {
-			_sun_fit_add_widest_cut(cuts, group, 0, r_groups, p_rect_min, p_rect_max);
-			_sun_fit_add_widest_cut(cuts, group, 1, r_groups, p_rect_min, p_rect_max);
+			_sun_fit_add_widest_cut(cuts, r_intervals, group, 0, r_groups, p_rect_min, p_rect_max);
+			_sun_fit_add_widest_cut(cuts, r_intervals, group, 1, r_groups, p_rect_min, p_rect_max);
 		}
 		cuts.sort();
 		bool accepted = false;
 		for (const SunFitCut &cut : cuts) {
-			LocalVector<SunFitGroup> trial(r_groups);
-			_sun_fit_apply_cut(trial, cut, p_rect_min, p_rect_max);
-			const real_t trial_texel = _sun_fit_groups_texel(trial, p_margin_texels, p_map_size);
+			const real_t trial_texel = _sun_fit_trial_cut_texel(r_groups, cut, p_rect_min, p_rect_max, p_margin_texels, p_map_size);
 			if (trial_texel < texel * CUT_GAIN) {
-				r_groups = trial;
+				_sun_fit_apply_cut(r_groups, cut, p_rect_min, p_rect_max);
 				texel = trial_texel;
 				accepted = true;
 				break;
@@ -498,8 +541,8 @@ static void _sun_fit_cut_groups(LocalVector<SunFitGroup> &r_groups, const LocalV
 real_t RendererSceneCull::_sun_map_margin_texels(const Instance *p_light) {
 	// Наибольший множитель качества фильтра солнца: движок домножает на него размытие в текселях.
 	static constexpr real_t MAX_FILTER_QUALITY_RADIUS = 4.0;
-	const real_t blur_texels = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SHADOW_BLUR) * MAX_FILTER_QUALITY_RADIUS;
-	const real_t normal_bias_texels = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS);
+	const real_t blur_texels = MAX(RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SHADOW_BLUR), (real_t)0.0) * MAX_FILTER_QUALITY_RADIUS;
+	const real_t normal_bias_texels = MAX(RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS), (real_t)0.0);
 	return Math::ceil(blur_texels + normal_bias_texels) + 2.0;
 }
 
@@ -569,6 +612,17 @@ void RendererSceneCull::_sun_caster_bounds_fit(SunCasterBounds &r_fit, const Sce
 	rect_min.resize(casters.size());
 	rect_max.resize(casters.size());
 	LocalVector<SunFitGroup> groups;
+	LocalVector<SunFitInterval> intervals;
+
+	// Сохраняем прямоугольники лучшего и текущего поворотов на стеке, чтобы не пересчитывать выбранный поворот повторно.
+	Vector2 best_min[SUN_MAX_WINDOWS];
+	Vector2 best_max[SUN_MAX_WINDOWS];
+	int best_count = 0;
+	int best_roll = -1;
+	real_t best_texel = Math::INF;
+	Vector2 current_min[SUN_MAX_WINDOWS];
+	Vector2 current_max[SUN_MAX_WINDOWS];
+	int current_count = 0;
 
 	const auto texel_at_roll = [&](int p_roll) {
 		Vector3 x;
@@ -580,26 +634,89 @@ void RendererSceneCull::_sun_caster_bounds_fit(SunCasterBounds &r_fit, const Sce
 			rect_min[i] = rect.min;
 			rect_max[i] = rect.max;
 		}
-		_sun_fit_cut_groups(groups, rect_min, rect_max, p_settings.max_groups, p_settings.margin_texels, p_settings.map_size);
-		return _sun_fit_groups_texel(groups, p_settings.margin_texels, p_settings.map_size);
+		_sun_fit_cut_groups(groups, intervals, rect_min, rect_max, p_settings.max_groups, p_settings.margin_texels, p_settings.map_size);
+		const real_t texel = _sun_fit_groups_texel(groups, p_settings.margin_texels, p_settings.map_size);
+		if (texel < best_texel) {
+			best_texel = texel;
+			best_roll = p_roll;
+			best_count = groups.size();
+			for (int g = 0; g < best_count; g++) {
+				best_min[g] = groups[g].min;
+				best_max[g] = groups[g].max;
+			}
+		}
+		if (p_roll == p_current_roll) {
+			current_count = groups.size();
+			for (int g = 0; g < current_count; g++) {
+				current_min[g] = groups[g].min;
+				current_max[g] = groups[g].max;
+			}
+		}
+		return texel;
 	};
 
 	const int roll = p_all_rolls || p_current_roll < 0 ? _sun_best_roll(p_current_roll, texel_at_roll) : p_current_roll;
-	texel_at_roll(roll);
+	if (!p_all_rolls && p_current_roll >= 0) {
+		texel_at_roll(roll);
+	}
+	const Vector2 *chosen_min = roll == best_roll ? best_min : current_min;
+	const Vector2 *chosen_max = roll == best_roll ? best_max : current_max;
+	const int chosen_count = roll == best_roll ? best_count : current_count;
+
 	_sun_roll_axes(p_light_basis, roll, r_fit.map_x, r_fit.map_y);
 	r_fit.roll_index = roll;
 
 	// Сначала самые крупные: большинство точек экрана находит своё окно с первой проверки.
-	groups.sort_custom<SunFitGroupLarger>();
+	int order[SUN_MAX_WINDOWS];
+	real_t area[SUN_MAX_WINDOWS];
+	for (int i = 0; i < chosen_count; i++) {
+		order[i] = i;
+		const Vector2 size = chosen_max[i] - chosen_min[i];
+		area[i] = size.x * size.y;
+		for (int j = i; j > 0 && area[order[j]] > area[order[j - 1]]; j--) {
+			SWAP(order[j], order[j - 1]);
+		}
+	}
 
-	r_fit.group_count = groups.size();
+	r_fit.group_count = chosen_count;
 	for (int i = 0; i < r_fit.group_count; i++) {
 		SunGroup &group = r_fit.groups[i];
 		group = SunGroup();
-		const SunPlaneRect rect = _sun_grid_rect(groups[i].min, groups[i].max);
+		const SunPlaneRect rect = _sun_grid_rect(chosen_min[order[i]], chosen_max[order[i]]);
 		group.plane_min = rect.min;
 		group.plane_max = rect.max;
-		_sun_group_fit_depth(group, r_fit, group.plane_min, group.plane_max, p_scenario);
+	}
+	if (p_settings.covers_receivers) {
+		for (int i = 0; i < r_fit.group_count; i++) {
+			_sun_group_fit_depth(r_fit.groups[i], r_fit, r_fit.groups[i].plane_min, r_fit.groups[i].plane_max, p_scenario);
+		}
+	} else {
+		// Глубина всех групп одним проходом по уже собранным кастерам.
+		const Vector3 light_z = p_light_basis.get_column(2);
+		const Vector3 light_z_abs = light_z.abs();
+		const SunPlaneAxes axes(r_fit.map_x, r_fit.map_y);
+		for (int i = 0; i < r_fit.group_count; i++) {
+			r_fit.groups[i].z_min = Math::INF;
+			r_fit.groups[i].z_max = -Math::INF;
+		}
+		for (uint32_t c = 0; c < casters.size(); c++) {
+			const SunPlaneRect rect = axes.rect_of(casters[c]);
+			const SunDepthRange depth = _sun_depth_of(light_z, light_z_abs, casters[c]);
+			for (int i = 0; i < r_fit.group_count; i++) {
+				SunGroup &group = r_fit.groups[i];
+				if (rect.max.x < group.plane_min.x || rect.min.x > group.plane_max.x || rect.max.y < group.plane_min.y || rect.min.y > group.plane_max.y) {
+					continue;
+				}
+				group.z_min = MIN(group.z_min, depth.low);
+				group.z_max = MAX(group.z_max, depth.high);
+			}
+		}
+		for (int i = 0; i < r_fit.group_count; i++) {
+			if (r_fit.groups[i].z_min == Math::INF) {
+				r_fit.groups[i].z_min = 0.0;
+				r_fit.groups[i].z_max = 0.0;
+			}
+		}
 	}
 }
 
@@ -651,6 +768,13 @@ void RendererSceneCull::_sun_caster_bounds_follow_direction(SunCasterBounds &r_b
 
 	Vector2 group_min[SUN_MAX_WINDOWS];
 	Vector2 group_max[SUN_MAX_WINDOWS];
+	Vector2 best_min[SUN_MAX_WINDOWS];
+	Vector2 best_max[SUN_MAX_WINDOWS];
+	Vector2 current_min[SUN_MAX_WINDOWS];
+	Vector2 current_max[SUN_MAX_WINDOWS];
+	int best_roll = -1;
+	real_t best_texel = Math::INF;
+	const int prev_roll = r_bounds.roll_index;
 	const auto texel_at_roll = [&](int p_roll) {
 		Vector3 x;
 		Vector3 y;
@@ -672,12 +796,30 @@ void RendererSceneCull::_sun_caster_bounds_follow_direction(SunCasterBounds &r_b
 				sizes[used++] = group_max[group] - group_min[group];
 			}
 		}
-		return _sun_windows_texel(sizes, used, r_bounds.settings.margin_texels, r_bounds.settings.map_size);
+		const real_t texel = _sun_windows_texel(sizes, used, r_bounds.settings.margin_texels, r_bounds.settings.map_size);
+		if (texel < best_texel) {
+			best_texel = texel;
+			best_roll = p_roll;
+			for (int group = 0; group < r_bounds.group_count; group++) {
+				best_min[group] = group_min[group];
+				best_max[group] = group_max[group];
+			}
+		}
+		if (p_roll == prev_roll) {
+			for (int group = 0; group < r_bounds.group_count; group++) {
+				current_min[group] = group_min[group];
+				current_max[group] = group_max[group];
+			}
+		}
+		return texel;
 	};
 
+	const Vector2 *chosen_min = group_min;
+	const Vector2 *chosen_max = group_max;
 	if (!casters.is_empty()) {
 		r_bounds.roll_index = _sun_best_roll(r_bounds.roll_index, texel_at_roll);
-		texel_at_roll(r_bounds.roll_index);
+		chosen_min = r_bounds.roll_index == best_roll ? best_min : current_min;
+		chosen_max = r_bounds.roll_index == best_roll ? best_max : current_max;
 	}
 	_sun_roll_axes(p_light_basis, r_bounds.roll_index, r_bounds.map_x, r_bounds.map_y);
 
@@ -690,7 +832,7 @@ void RendererSceneCull::_sun_caster_bounds_follow_direction(SunCasterBounds &r_b
 		}
 		SunGroup &target = r_bounds.groups[kept];
 		target.travelling = r_bounds.groups[group].travelling;
-		const SunPlaneRect rect = _sun_grid_rect(group_min[group], group_max[group]);
+		const SunPlaneRect rect = _sun_grid_rect(chosen_min[group], chosen_max[group]);
 		target.plane_min = rect.min;
 		target.plane_max = rect.max;
 		kept++;
@@ -739,11 +881,13 @@ void RendererSceneCull::_sun_map_update_frame(SunMapFrame &r_frame, SunCasterBou
 		SunMapWindow &window = r_frame.windows[0];
 		window.z_max = group.z_max + DEPTH_MARGIN_METERS;
 		window.z_min = group.z_min - DEPTH_MARGIN_METERS;
-		const real_t light_angle = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SIZE);
+		const real_t light_angle = CLAMP(RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SIZE), (real_t)0.0, (real_t)85.0);
 		const real_t penumbra_expand = light_angle > 0.0 ? Math::tan(Math::deg_to_rad(light_angle)) * (window.z_max - window.z_min) : 0.0;
 		const Vector2 plane_size = group.plane_max - group.plane_min;
 		const real_t covered_side = MAX(MAX(plane_size.x, plane_size.y), SUN_MIN_WINDOW_METERS) + penumbra_expand * 2.0;
-		r_frame.texel_size = covered_side / (settings.map_size - settings.margin_texels * SUN_RING_MARGINS_ONE_WINDOW * 2.0);
+		// Плюс тексель на сдвиг центра окна к сетке текселей.
+		const real_t ring = (settings.margin_texels * SUN_RING_MARGINS_ONE_WINDOW + 1.0) * 2.0;
+		r_frame.texel_size = covered_side / MAX(real_t(settings.map_size) - ring, (real_t)1.0);
 		const real_t half_side = r_frame.texel_size * settings.map_size * 0.5;
 		window.half_size = Vector2(half_side, half_side);
 		// Центр на сетке текселей: при сдвиге области без смены размера края теней не плывут.
@@ -767,7 +911,30 @@ void RendererSceneCull::_sun_map_update_frame(SunMapFrame &r_frame, SunCasterBou
 	}
 	if (!keep_layout) {
 		Rect2i tiles[SUN_MAX_WINDOWS];
-		r_frame.texel_size = _sun_pack_windows(plane_sizes, count, settings.margin_texels, settings.map_size, tiles);
+		const real_t packed_texel = _sun_pack_windows(plane_sizes, count, settings.margin_texels, settings.map_size, tiles);
+		if (!Math::is_finite(packed_texel)) {
+			// Если поля слишком велики для выбранного размера атласа и нескольких окон, схлопываем в одно окно.
+			Vector2 all_min = r_bounds.groups[0].plane_min;
+			Vector2 all_max = r_bounds.groups[0].plane_max;
+			real_t all_z_min = r_bounds.groups[0].z_min;
+			real_t all_z_max = r_bounds.groups[0].z_max;
+			for (int i = 1; i < count; i++) {
+				all_min = all_min.min(r_bounds.groups[i].plane_min);
+				all_max = all_max.max(r_bounds.groups[i].plane_max);
+				all_z_min = MIN(all_z_min, r_bounds.groups[i].z_min);
+				all_z_max = MAX(all_z_max, r_bounds.groups[i].z_max);
+			}
+			r_bounds.groups[0] = SunGroup();
+			r_bounds.groups[0].plane_min = all_min;
+			r_bounds.groups[0].plane_max = all_max;
+			r_bounds.groups[0].z_min = all_z_min;
+			r_bounds.groups[0].z_max = all_z_max;
+			r_bounds.group_count = 1;
+			_sun_assign_caster_groups(r_bounds, p_scenario);
+			_sun_map_update_frame(r_frame, r_bounds, p_light, true, p_scenario);
+			return;
+		}
+		r_frame.texel_size = packed_texel;
 		_sun_spread_into_free_tiles(tiles, count);
 		for (int i = 0; i < count; i++) {
 			r_frame.windows[i].tiles = tiles[i];
@@ -817,6 +984,22 @@ void RendererSceneCull::_sun_map_activate(Scenario *p_scenario, RID p_light_inst
 	}
 }
 
+// lestoroer#sun: Сбрасывает владельца кеша при удалении активного света или мира, чтобы очереди изменений не копили мёртвые записи.
+void RendererSceneCull::_sun_map_deactivate(Scenario *p_scenario) {
+	SunMapCache &cache = p_scenario->sun_map;
+	while (cache.changed.first()) {
+		cache.changed.remove(cache.changed.first());
+	}
+	cache.removed.clear();
+	for (Instance *instance : cache.dynamic) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->sun_dynamic = false;
+	}
+	cache.dynamic.clear();
+	cache.light_instance = RID();
+	cache.invalidated = true;
+	RSG::light_storage->directional_shadow_release_persistent_if_owner(p_scenario->self);
+}
+
 // lestoroer#sun
 bool RendererSceneCull::_sun_is_always_dynamic(const Instance *p_instance) {
 	return p_instance->base_type == RSE::INSTANCE_PARTICLES || static_cast<InstanceGeometryData *>(p_instance->base_data)->material_is_animated;
@@ -838,11 +1021,14 @@ void RendererSceneCull::_sun_caster_removed(Instance *p_instance) {
 		return;
 	}
 	Scenario *scenario = p_instance->scenario;
+	if (scenario == nullptr) {
+		return;
+	}
+	scenario->sun_casters_version++;
 	SunMapCache &cache = scenario->sun_map;
 	if (cache.light_instance.is_null()) {
 		return;
 	}
-	scenario->sun_casters_version++;
 	if (p_instance->sun_changed_item.in_list()) {
 		cache.changed.remove(&p_instance->sun_changed_item);
 	}
@@ -867,17 +1053,23 @@ void RendererSceneCull::_sun_caster_removed(Instance *p_instance) {
 	geom->sun_in_map = false;
 }
 
+// lestoroer#sun: Прямоугольник кастера в окне, в плитках атласа; пустой, если кастер окна не касается.
+static _FORCE_INLINE_ Rect2i _sun_map_tiles_of_box(const SunPlaneAxes &p_axes, real_t p_tiles_per_meter, const Vector2 &p_origin, const Rect2i &p_window_tiles, const SunBox &p_box) {
+	const SunPlaneRect rect = p_axes.rect_of(p_box);
+	const int from_x = CLAMP(int(Math::floor((rect.min.x - p_origin.x) * p_tiles_per_meter)), 0, p_window_tiles.size.x);
+	const int from_y = CLAMP(int(Math::floor((rect.min.y - p_origin.y) * p_tiles_per_meter)), 0, p_window_tiles.size.y);
+	const int to_x = CLAMP(int(Math::ceil((rect.max.x - p_origin.x) * p_tiles_per_meter)), 0, p_window_tiles.size.x);
+	const int to_y = CLAMP(int(Math::ceil((rect.max.y - p_origin.y) * p_tiles_per_meter)), 0, p_window_tiles.size.y);
+	return Rect2i(p_window_tiles.position + Vector2i(from_x, from_y), Vector2i(to_x - from_x, to_y - from_y));
+}
+
 // lestoroer#sun: Прямоугольник кастера в окне, в плитках атласа; пустой, если кастер окна не касается. Плитки шире текселя, поэтому запас на растеризацию не нужен.
 Rect2i RendererSceneCull::_sun_map_tiles_of(const SunMapFrame &p_frame, int p_window, const AABB &p_aabb) {
 	const SunMapWindow &window = p_frame.windows[p_window];
-	const SunPlaneRect rect = SunPlaneAxes(p_frame.x, p_frame.y).rect_of(_sun_box_of(p_aabb));
+	const SunPlaneAxes axes(p_frame.x, p_frame.y);
 	const real_t tiles_per_meter = 1.0 / (p_frame.texel_size * p_frame.tile_size);
 	const Vector2 origin = window.center - window.half_size;
-	const int from_x = CLAMP(int(Math::floor((rect.min.x - origin.x) * tiles_per_meter)), 0, window.tiles.size.x);
-	const int from_y = CLAMP(int(Math::floor((rect.min.y - origin.y) * tiles_per_meter)), 0, window.tiles.size.y);
-	const int to_x = CLAMP(int(Math::ceil((rect.max.x - origin.x) * tiles_per_meter)), 0, window.tiles.size.x);
-	const int to_y = CLAMP(int(Math::ceil((rect.max.y - origin.y) * tiles_per_meter)), 0, window.tiles.size.y);
-	return Rect2i(window.tiles.position + Vector2i(from_x, from_y), Vector2i(to_x - from_x, to_y - from_y));
+	return _sun_map_tiles_of_box(axes, tiles_per_meter, origin, window.tiles, _sun_box_of(p_aabb));
 }
 
 // lestoroer#sun: Прямоугольник атласа в текселях для прямоугольника плиток. Последняя плитка забирает остаток от деления размера.
@@ -893,36 +1085,128 @@ Rect2i RendererSceneCull::_sun_map_texels_of(const SunMapFrame &p_frame, const R
 	return Rect2i(from, to - from);
 }
 
-// lestoroer#sun: Плитки, которые могут читать точки, видимые камерой: кадр, обрезанный по геометрии мира, в плоскости солнца.
+// lestoroer#sun: Плитки, которые могут читать точки, видимые камерой: точное отсечение граней мира пирамидой камеры (устойчиво на масштабах окружения).
 void RendererSceneCull::_sun_map_view_tiles(SunTileMask &r_view, const SunMapFrame &p_frame, const AABB &p_world_bounds, const Transform3D &p_cam_transform, const Projection &p_cam_projection) {
 	// Запас, чтобы плоская геометрия не давала вырожденного пересечения.
 	static constexpr real_t WORLD_MARGIN_METERS = 0.05;
+	static constexpr int MAX_POLY_VERTS = 16;
+	static constexpr int MAX_PLANE_POINTS = 6 * MAX_POLY_VERTS + 8;
+
 	const Vector3 world_min = p_world_bounds.position - Vector3(WORLD_MARGIN_METERS, WORLD_MARGIN_METERS, WORLD_MARGIN_METERS);
 	const Vector3 world_max = p_world_bounds.position + p_world_bounds.size + Vector3(WORLD_MARGIN_METERS, WORLD_MARGIN_METERS, WORLD_MARGIN_METERS);
-
-	Vector<Plane> planes = p_cam_projection.get_projection_planes(p_cam_transform);
-	planes.push_back(Plane(Vector3(1, 0, 0), world_max.x));
-	planes.push_back(Plane(Vector3(-1, 0, 0), -world_min.x));
-	planes.push_back(Plane(Vector3(0, 1, 0), world_max.y));
-	planes.push_back(Plane(Vector3(0, -1, 0), -world_min.y));
-	planes.push_back(Plane(Vector3(0, 0, 1), world_max.z));
-	planes.push_back(Plane(Vector3(0, 0, -1), -world_min.z));
+	const Vector<Plane> frustum_planes = p_cam_projection.get_projection_planes(p_cam_transform);
 
 	r_view.reset();
-	const Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(planes.ptr(), planes.size());
-	if (points.is_empty()) {
+
+	Vector2 plane_points[MAX_PLANE_POINTS];
+	int point_count = 0;
+
+	const real_t x0 = world_min.x, x1 = world_max.x;
+	const real_t y0 = world_min.y, y1 = world_max.y;
+	const real_t z0 = world_min.z, z1 = world_max.z;
+	const Vector3 faces[6][4] = {
+		{ Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1) },
+		{ Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(x1, y0, z1) },
+		{ Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1), Vector3(x0, y0, z1) },
+		{ Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(x0, y1, z1) },
+		{ Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x0, y1, z0) },
+		{ Vector3(x0, y0, z1), Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x0, y1, z1) },
+	};
+
+	Vector3 poly_a[MAX_POLY_VERTS];
+	Vector3 poly_b[MAX_POLY_VERTS];
+	for (int f = 0; f < 6; f++) {
+		int poly_count = 4;
+		for (int k = 0; k < 4; k++) {
+			poly_a[k] = faces[f][k];
+		}
+		for (int p = 0; p < frustum_planes.size() && poly_count > 0; p++) {
+			const Plane &plane = frustum_planes[p];
+			int next_count = 0;
+			Vector3 prev = poly_a[poly_count - 1];
+			real_t prev_d = plane.distance_to(prev);
+			bool prev_in = prev_d <= 0.0;
+			for (int k = 0; k < poly_count; k++) {
+				const Vector3 curr = poly_a[k];
+				const real_t curr_d = plane.distance_to(curr);
+				const bool curr_in = curr_d <= 0.0;
+				if (curr_in != prev_in) {
+					const real_t denom = prev_d - curr_d;
+					const real_t t = denom != 0.0 ? CLAMP(prev_d / denom, (real_t)0.0, (real_t)1.0) : (real_t)0.0;
+					if (next_count < MAX_POLY_VERTS) {
+						poly_b[next_count++] = prev.lerp(curr, t);
+					}
+				}
+				if (curr_in && next_count < MAX_POLY_VERTS) {
+					poly_b[next_count++] = curr;
+				}
+				prev = curr;
+				prev_d = curr_d;
+				prev_in = curr_in;
+			}
+			for (int k = 0; k < next_count; k++) {
+				poly_a[k] = poly_b[k];
+			}
+			poly_count = next_count;
+		}
+		for (int k = 0; k < poly_count; k++) {
+			plane_points[point_count++] = Vector2(p_frame.x.dot(poly_a[k]), p_frame.y.dot(poly_a[k]));
+		}
+	}
+
+	// Вершины пирамиды камеры, лежащие целиком внутри границ мира (гранями AABB они не отсекаются).
+	Vector3 frustum_corners[8];
+	if (p_cam_projection.get_endpoints(p_cam_transform, frustum_corners)) {
+		for (int c = 0; c < 8; c++) {
+			const Vector3 &pt = frustum_corners[c];
+			if (pt.x >= world_min.x && pt.x <= world_max.x && pt.y >= world_min.y && pt.y <= world_max.y && pt.z >= world_min.z && pt.z <= world_max.z) {
+				plane_points[point_count++] = Vector2(p_frame.x.dot(pt), p_frame.y.dot(pt));
+			}
+		}
+	}
+
+	if (point_count == 0) {
 		return;
+	}
+
+	// Выпуклая оболочка на плоскости солнца: для растеризации строк хватает её рёбер вместо всех пар точек.
+	for (int i = 1; i < point_count; i++) {
+		const Vector2 key = plane_points[i];
+		int j = i - 1;
+		while (j >= 0 && (key.x < plane_points[j].x || (key.x == plane_points[j].x && key.y < plane_points[j].y))) {
+			plane_points[j + 1] = plane_points[j];
+			j--;
+		}
+		plane_points[j + 1] = key;
+	}
+	const auto cross2d = [](const Vector2 &p_o, const Vector2 &p_a, const Vector2 &p_b) {
+		return double(p_a.x - p_o.x) * double(p_b.y - p_o.y) - double(p_a.y - p_o.y) * double(p_b.x - p_o.x);
+	};
+	Vector2 hull[MAX_PLANE_POINTS];
+	int hull_count = 0;
+	if (plane_points[0] == plane_points[point_count - 1]) {
+		hull[hull_count++] = plane_points[0];
+	} else {
+		for (int i = 0; i < point_count; i++) {
+			while (hull_count >= 2 && cross2d(hull[hull_count - 2], hull[hull_count - 1], plane_points[i]) <= 0.0) {
+				hull_count--;
+			}
+			hull[hull_count++] = plane_points[i];
+		}
+		const int lower_count = hull_count + 1;
+		for (int i = point_count - 2; i >= 0; i--) {
+			while (hull_count >= lower_count && cross2d(hull[hull_count - 2], hull[hull_count - 1], plane_points[i]) <= 0.0) {
+				hull_count--;
+			}
+			hull[hull_count++] = plane_points[i];
+		}
+		hull_count--;
 	}
 
 	const real_t tiles_per_meter = 1.0 / (p_frame.texel_size * p_frame.tile_size);
 	// Фильтр и смещения читают карту дальше самой точки.
 	const real_t margin = p_frame.margin_texels / p_frame.tile_size;
-
-	LocalVector<Vector2> plane_points;
-	plane_points.resize(points.size());
-	for (int i = 0; i < points.size(); i++) {
-		plane_points[i] = Vector2(p_frame.x.dot(points[i]), p_frame.y.dot(points[i]));
-	}
+	const int edge_count = hull_count == 1 ? 1 : hull_count;
 
 	for (int w = 0; w < p_frame.window_count; w++) {
 		const SunMapWindow &window = p_frame.windows[w];
@@ -934,31 +1218,28 @@ void RendererSceneCull::_sun_map_view_tiles(SunTileMask &r_view, const SunMapFra
 			row_min[row] = Math::INF;
 			row_max[row] = -Math::INF;
 		}
-		// Сечение выпуклого тела строкой плиток задают его рёбра, поэтому хватает перебрать все пары вершин.
-		for (uint32_t i = 0; i < plane_points.size(); i++) {
-			for (uint32_t j = i; j < plane_points.size(); j++) {
-				Vector2 a = (plane_points[i] - origin) * tiles_per_meter;
-				Vector2 b = (plane_points[j] - origin) * tiles_per_meter;
-				if (a.y > b.y) {
-					SWAP(a, b);
-				}
-				if (b.y + margin < 0.0 || a.y - margin > rows) {
-					continue;
-				}
-				const int first_row = CLAMP(int(Math::floor(a.y - margin)), 0, rows - 1);
-				const int last_row = CLAMP(int(Math::floor(b.y + margin)), 0, rows - 1);
-				for (int row = first_row; row <= last_row; row++) {
-					// Часть отрезка, попавшая в строку с запасом.
-					const real_t band_from = row - margin;
-					const real_t band_to = row + 1 + margin;
-					const real_t height = b.y - a.y;
-					const real_t from_t = height > 0.0 ? CLAMP((band_from - a.y) / height, (real_t)0.0, (real_t)1.0) : 0.0;
-					const real_t to_t = height > 0.0 ? CLAMP((band_to - a.y) / height, (real_t)0.0, (real_t)1.0) : 1.0;
-					const real_t x_from = a.x + (b.x - a.x) * from_t;
-					const real_t x_to = a.x + (b.x - a.x) * to_t;
-					row_min[row] = MIN(row_min[row], MIN(x_from, x_to));
-					row_max[row] = MAX(row_max[row], MAX(x_from, x_to));
-				}
+		for (int i = 0; i < edge_count; i++) {
+			Vector2 a = (hull[i] - origin) * tiles_per_meter;
+			Vector2 b = (hull[(i + 1) % hull_count] - origin) * tiles_per_meter;
+			if (a.y > b.y) {
+				SWAP(a, b);
+			}
+			if (b.y + margin < 0.0 || a.y - margin > rows) {
+				continue;
+			}
+			const int first_row = CLAMP(int(Math::floor(a.y - margin)), 0, rows - 1);
+			const int last_row = CLAMP(int(Math::floor(b.y + margin)), 0, rows - 1);
+			for (int row = first_row; row <= last_row; row++) {
+				// Часть отрезка, попавшая в строку с запасом.
+				const real_t band_from = row - margin;
+				const real_t band_to = row + 1 + margin;
+				const real_t height = b.y - a.y;
+				const real_t from_t = height > 0.0 ? CLAMP((band_from - a.y) / height, (real_t)0.0, (real_t)1.0) : 0.0;
+				const real_t to_t = height > 0.0 ? CLAMP((band_to - a.y) / height, (real_t)0.0, (real_t)1.0) : 1.0;
+				const real_t x_from = a.x + (b.x - a.x) * from_t;
+				const real_t x_to = a.x + (b.x - a.x) * to_t;
+				row_min[row] = MIN(row_min[row], MIN(x_from, x_to));
+				row_max[row] = MAX(row_max[row], MAX(x_from, x_to));
 			}
 		}
 		for (int row = 0; row < rows; row++) {
@@ -1209,8 +1490,8 @@ void RendererSceneCull::_light_instance_setup_caster_bounds_shadow(int p_shadow_
 	settings.caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
 	settings.max_groups = use_windows ? sun_map_debug.max_windows : 1;
 	settings.covers_receivers = !use_windows;
-	settings.margin_texels = _sun_map_margin_texels(p_instance);
 	settings.map_size = RSG::light_storage->get_directional_light_shadow_size(light->instance);
+	settings.margin_texels = MIN(_sun_map_margin_texels(p_instance), MAX(real_t(settings.map_size) * 0.25, (real_t)0.0));
 
 	const bool first_fit = bounds.casters_version == UINT64_MAX || bounds.fit_world != scenario->self || bounds.settings.caster_mask != settings.caster_mask || bounds.settings.max_groups != settings.max_groups || bounds.settings.covers_receivers != settings.covers_receivers;
 	const bool direction_changed = bounds.light_basis != light_basis;
@@ -1285,11 +1566,9 @@ void RendererSceneCull::_sun_setup_window_shadows(int p_shadow_index, const Inst
 	static constexpr real_t NO_SPLIT_DISTANCE = 1e6;
 
 	const RID light_instance = static_cast<const InstanceLightData *>(p_light->base_data)->instance;
-	// Смещение одно на всю карту: у окон общий тексель, и предмет, перешедший в другое окно, не меняет вид тени.
-	real_t bias_scale = 0.0;
-	for (int w = 0; w < p_frame.window_count; w++) {
-		bias_scale = MAX(bias_scale, p_frame.windows[w].z_max - p_frame.windows[w].z_min);
-	}
+	// Смещение привязано к размеру текселя, а не к полной глубине сцены: на больших и многокомнатных сценах
+	// это убирает просветы в тонких стенах, сохраняя единый вид тени во всех окнах.
+	const real_t bias_scale = p_frame.texel_size * 700.0;
 
 	Rect2 atlas_rects[SUN_MAX_WINDOWS];
 	Rect2 read_rects[SUN_MAX_WINDOWS];
@@ -1311,6 +1590,7 @@ void RendererSceneCull::_sun_setup_window_shadows(int p_shadow_index, const Inst
 		const Rect2i texels = _sun_map_texels_of(p_frame, window.tiles);
 		atlas_rects[w] = Rect2(Vector2(texels.position) / real_t(p_frame.size), Vector2(texels.size) / real_t(p_frame.size));
 		read_rects[w] = atlas_rects[w].grow(-read_inset);
+		read_rects[w].size = read_rects[w].size.maxf(0.0);
 
 		if (p_reuse) {
 			RSG::light_storage->light_instance_set_shadow_transform(light_instance, ortho_camera, ortho_transform, z_range, NO_SPLIT_DISTANCE, w, p_frame.texel_size, bias_scale, range_begin, uv_scale);
@@ -1424,7 +1704,7 @@ void RendererSceneCull::_sun_map_mark_changed_casters(Scenario *p_scenario, uint
 		}
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		const bool caster = instance->array_index >= 0 && _sun_is_caster(p_scenario->instance_data[instance->array_index], p_caster_mask);
-		if (caster || geom->sun_in_map) {
+		if ((caster != geom->sun_in_map) || (caster && instance->transformed_aabb != geom->sun_aabb)) {
 			cache.fit_pending = true;
 			cache.last_change_frame = p_now;
 		}
@@ -1481,26 +1761,31 @@ bool RendererSceneCull::_sun_map_mark_dynamic_casters(SunMapCache &r_cache, uint
 }
 
 // lestoroer#sun
-RendererSceneRender::RenderShadowData &RendererSceneCull::_sun_map_add_step(RendererSceneRender::SunMapStep::Target p_target, RID p_light_instance, const SunMapFrame &p_frame, int p_window) {
+RendererSceneRender::RenderShadowData *RendererSceneCull::_sun_map_add_step(RendererSceneRender::SunMapStep::Target p_target, RID p_light_instance, const SunMapFrame &p_frame, int p_window) {
+	ERR_FAIL_COND_V(max_shadows_used >= MAX_UPDATE_SHADOWS, nullptr);
 	RendererSceneRender::RenderShadowData &step = render_shadow_data[max_shadows_used++];
 	step.light = p_light_instance;
 	step.pass = p_window;
 	step.sun_step = RendererSceneRender::SunMapStep();
 	step.sun_step.target = p_target;
 	step.sun_step.window_rect = _sun_map_texels_of(p_frame, p_frame.windows[p_window].tiles);
-	return step;
+	return &step;
 }
 
 // lestoroer#sun: Кастеры, которых задевают отмеченные плитки окна. Подвижные берутся только по просьбе.
 void RendererSceneCull::_sun_map_gather_casters(LocalVector<Instance *> &r_casters, const Scenario *p_scenario, const SunMapFrame &p_frame, int p_window, const SunTileMask &p_tiles, uint32_t p_caster_mask, bool p_dynamic_too) {
 	r_casters.clear();
+	const SunMapWindow &window = p_frame.windows[p_window];
+	const SunPlaneAxes axes(p_frame.x, p_frame.y);
+	const real_t tiles_per_meter = 1.0 / (p_frame.texel_size * p_frame.tile_size);
+	const Vector2 origin = window.center - window.half_size;
 	for (uint64_t i = 0; i < p_scenario->instance_data.size(); i++) {
 		const InstanceData &idata = p_scenario->instance_data[i];
 		if (!_sun_is_caster(idata, p_caster_mask)) {
 			continue;
 		}
 		const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-		if ((p_dynamic_too || !geom->sun_dynamic) && p_tiles.intersects(_sun_map_tiles_of(p_frame, p_window, geom->sun_aabb))) {
+		if ((p_dynamic_too || !geom->sun_dynamic) && p_tiles.intersects(_sun_map_tiles_of_box(axes, tiles_per_meter, origin, window.tiles, _sun_box_of(geom->sun_aabb)))) {
 			r_casters.push_back(idata.instance);
 		}
 	}
@@ -1563,85 +1848,130 @@ void RendererSceneCull::_sun_map_build_steps(Scenario *p_scenario, Instance *p_l
 	RSG::mesh_storage->update_mesh_instances();
 }
 
-// lestoroer#sun: Окно начато заново: достаточно нарисовать то, что может попасть в кадр, сразу в атлас. Остальные плитки догонят позже.
+// lestoroer#sun: Окно начато заново: очищаем и рисуем только то, что может попасть в кадр, сразу в атлас. Остальные плитки догонят позже.
 void RendererSceneCull::_sun_map_restart_window(Scenario *p_scenario, RID p_light_instance, int p_window, const SunTileMask &p_window_view, uint32_t p_caster_mask) {
 	SunMapCache &cache = p_scenario->sun_map;
 	const SunMapFrame &frame = cache.frame;
-	RendererSceneRender::RenderShadowData &step = _sun_map_add_step(RendererSceneRender::SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
-	step.sun_step.clear_rect = step.sun_step.window_rect;
+	const Rect2i &window_tiles = frame.windows[p_window].tiles;
+	const Rect2i view_tiles = p_window_view.bounds_within(window_tiles);
+	if (!view_tiles.has_area()) {
+		if (RSG::light_storage->directional_shadow_is_created()) {
+			return;
+		}
+		RendererSceneRender::RenderShadowData *step = _sun_map_add_step(RendererSceneRender::SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
+		if (step) {
+			step->sun_step.clear_rect = step->sun_step.window_rect;
+		}
+		return;
+	}
+	RendererSceneRender::RenderShadowData *step = _sun_map_add_step(RendererSceneRender::SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
+	if (!step) {
+		return;
+	}
+	const Rect2i view_texels = _sun_map_texels_of(frame, view_tiles);
+	step->sun_step.clear_rect = view_texels;
+	if (view_tiles != window_tiles) {
+		step->sun_step.scissor = Rect2i(view_texels.position - step->sun_step.window_rect.position, view_texels.size);
+	}
 	_sun_map_gather_casters(cache.scratch_static, p_scenario, frame, p_window, p_window_view, p_caster_mask, true);
-	_sun_map_add_casters_to_step(step, cache.scratch_static);
+	_sun_map_add_casters_to_step(*step, cache.scratch_static);
 	cache.atlas_stale.clear_mask(p_window_view);
-	cache.stats_last_need = frame.windows[p_window].tiles;
+	cache.stats_last_need = cache.stats_last_need.has_area() ? cache.stats_last_need.merge(view_tiles) : view_tiles;
 	cache.stats_last_static_casters += cache.scratch_static.size();
 }
 
-// lestoroer#sun: Закрывает устаревшие плитки окна, попавшие в кадр.
+// lestoroer#sun: Закрывает устаревшие плитки окна, попавшие в кадр. Разнесённые острова делятся на отдельные прямоугольники.
 void RendererSceneCull::_sun_map_redraw_stale_tiles(Scenario *p_scenario, RID p_light_instance, int p_window, const SunTileMask &p_window_view, uint32_t p_caster_mask) {
 	using SunMapStep = RendererSceneRender::SunMapStep;
+	static constexpr int MAX_DIRTY_RECTS = 4;
 
 	SunMapCache &cache = p_scenario->sun_map;
 	const SunMapFrame &frame = cache.frame;
-	const Rect2i window_texels = _sun_map_texels_of(frame, frame.windows[p_window].tiles);
+	const Rect2i &window_tiles = frame.windows[p_window].tiles;
+	const Rect2i window_texels = _sun_map_texels_of(frame, window_tiles);
 	// Ножницы отсчитываются от области прохода.
 	const auto to_window = [&](const Rect2i &p_texels) {
 		return Rect2i(p_texels.position - window_texels.position, p_texels.size);
 	};
 
-	Rect2i need = cache.atlas_stale.bounds_within(p_window_view);
-	if (!need.has_area()) {
+	SunTileMask target_stale = cache.atlas_stale;
+	target_stale.keep_mask(p_window_view);
+	const Rect2i view_need = target_stale.bounds_within(window_tiles);
+	if (!view_need.has_area()) {
 		return;
 	}
 	// Устаревшее кольцо вокруг кадра при отъезде камеры перерисовывало бы весь кадр каждый кадр: раз платить почти всё, закрываем всё разом.
-	const Rect2i all_stale = cache.atlas_stale.bounds_within(frame.windows[p_window].tiles);
-	if (need.get_area() * 2 >= all_stale.get_area()) {
-		need = all_stale;
+	const Rect2i all_stale = cache.atlas_stale.bounds_within(window_tiles);
+	if (view_need.get_area() * 2 >= all_stale.get_area()) {
+		target_stale = cache.atlas_stale;
+		target_stale.keep_rect(window_tiles);
 	}
-	cache.stats_last_need = need;
 
-	LocalVector<Instance *> &dynamic_casters = cache.scratch_dynamic;
-	dynamic_casters.clear();
-	for (Instance *instance : cache.dynamic) {
-		if (need.intersects(_sun_map_tiles_of(frame, p_window, static_cast<InstanceGeometryData *>(instance->base_data)->sun_aabb))) {
-			dynamic_casters.push_back(instance);
+	Rect2i dirty_rects[MAX_DIRTY_RECTS];
+	const int rect_count = target_stale.split_rects(window_tiles, dirty_rects, MAX_DIRTY_RECTS);
+	const SunPlaneAxes axes(frame.x, frame.y);
+	const real_t tiles_per_meter = 1.0 / (frame.texel_size * frame.tile_size);
+	const Vector2 origin = frame.windows[p_window].center - frame.windows[p_window].half_size;
+
+	for (int r = 0; r < rect_count; r++) {
+		const Rect2i &need = dirty_rects[r];
+		cache.stats_last_need = cache.stats_last_need.has_area() ? cache.stats_last_need.merge(need) : need;
+
+		LocalVector<Instance *> &dynamic_casters = cache.scratch_dynamic;
+		dynamic_casters.clear();
+		for (Instance *instance : cache.dynamic) {
+			if (need.intersects(_sun_map_tiles_of_box(axes, tiles_per_meter, origin, window_tiles, _sun_box_of(static_cast<InstanceGeometryData *>(instance->base_data)->sun_aabb)))) {
+				dynamic_casters.push_back(instance);
+			}
 		}
-	}
-	const Rect2i need_texels = _sun_map_texels_of(frame, need);
-	const bool direct = dynamic_casters.is_empty() && cache.static_stale.covers(need);
-	const Rect2i static_tiles = direct ? need : cache.static_stale.bounds_within(need);
+		const Rect2i need_texels = _sun_map_texels_of(frame, need);
+		const bool direct = dynamic_casters.is_empty() && cache.static_stale.covers(need);
+		const Rect2i static_tiles = direct ? need : cache.static_stale.bounds_within(need);
 
-	LocalVector<Instance *> &static_casters = cache.scratch_static;
-	static_casters.clear();
-	if (static_tiles.has_area()) {
-		SunTileMask static_mask;
-		static_mask.set_rect(static_tiles);
-		_sun_map_gather_casters(static_casters, p_scenario, frame, p_window, static_mask, p_caster_mask, false);
-	}
-	cache.stats_last_static = static_tiles;
-	cache.stats_last_static_casters += static_casters.size();
-	cache.stats_last_dynamic_casters += dynamic_casters.size();
-
-	if (direct || (static_casters.is_empty() && static_tiles == need)) {
-		// Статическая карта здесь ничего не даёт: подвижных нет и неподвижные рисуются сразу в атлас, либо неподвижных нет совсем.
-		RendererSceneRender::RenderShadowData &step = _sun_map_add_step(SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
-		step.sun_step.clear_rect = need_texels;
-		step.sun_step.scissor = to_window(need_texels);
-		_sun_map_add_casters_to_step(step, direct ? static_casters : dynamic_casters);
-	} else {
+		LocalVector<Instance *> &static_casters = cache.scratch_static;
+		static_casters.clear();
 		if (static_tiles.has_area()) {
-			const Rect2i static_texels = _sun_map_texels_of(frame, static_tiles);
-			RendererSceneRender::RenderShadowData &step = _sun_map_add_step(SunMapStep::TARGET_STATIC, p_light_instance, frame, p_window);
-			step.sun_step.clear_rect = static_texels;
-			step.sun_step.scissor = to_window(static_texels);
-			_sun_map_add_casters_to_step(step, static_casters);
-			cache.static_stale.clear_rect(static_tiles);
+			SunTileMask static_mask;
+			static_mask.set_rect(static_tiles);
+			_sun_map_gather_casters(static_casters, p_scenario, frame, p_window, static_mask, p_caster_mask, false);
 		}
-		RendererSceneRender::RenderShadowData &step = _sun_map_add_step(SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
-		step.sun_step.copy_static_rect = need_texels;
-		step.sun_step.scissor = to_window(need_texels);
-		_sun_map_add_casters_to_step(step, dynamic_casters);
+		if (static_tiles.has_area()) {
+			cache.stats_last_static = cache.stats_last_static.has_area() ? cache.stats_last_static.merge(static_tiles) : static_tiles;
+		}
+		cache.stats_last_static_casters += static_casters.size();
+		cache.stats_last_dynamic_casters += dynamic_casters.size();
+
+		if (direct || (static_casters.is_empty() && static_tiles == need)) {
+			// Статическая карта здесь ничего не даёт: подвижных нет и неподвижные рисуются сразу в атлас, либо неподвижных нет совсем.
+			RendererSceneRender::RenderShadowData *step = _sun_map_add_step(SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
+			if (!step) {
+				break;
+			}
+			step->sun_step.clear_rect = need_texels;
+			step->sun_step.scissor = to_window(need_texels);
+			_sun_map_add_casters_to_step(*step, direct ? static_casters : dynamic_casters);
+		} else {
+			if (static_tiles.has_area()) {
+				const Rect2i static_texels = _sun_map_texels_of(frame, static_tiles);
+				RendererSceneRender::RenderShadowData *step = _sun_map_add_step(SunMapStep::TARGET_STATIC, p_light_instance, frame, p_window);
+				if (!step) {
+					break;
+				}
+				step->sun_step.clear_rect = static_texels;
+				step->sun_step.scissor = to_window(static_texels);
+				_sun_map_add_casters_to_step(*step, static_casters);
+				cache.static_stale.clear_rect(static_tiles);
+			}
+			RendererSceneRender::RenderShadowData *step = _sun_map_add_step(SunMapStep::TARGET_ATLAS, p_light_instance, frame, p_window);
+			if (!step) {
+				break;
+			}
+			step->sun_step.copy_static_rect = need_texels;
+			step->sun_step.scissor = to_window(need_texels);
+			_sun_map_add_casters_to_step(*step, dynamic_casters);
+		}
+		cache.atlas_stale.clear_rect(need);
 	}
-	cache.atlas_stale.clear_rect(need);
 }
 
 // lestoroer#sun: Эталон: все кастеры заново в отдельную текстуру теми же окнами. Кастер, не покрытый окном, обрезан и в атласе, и в эталоне:
@@ -1659,9 +1989,12 @@ void RendererSceneCull::_sun_map_add_validation_steps(Scenario *p_scenario, RID 
 		}
 	}
 	for (int w = 0; w < frame.window_count; w++) {
-		RendererSceneRender::RenderShadowData &step = _sun_map_add_step(RendererSceneRender::SunMapStep::TARGET_VALIDATION, p_light_instance, frame, w);
-		step.sun_step.clear_rect = step.sun_step.window_rect;
-		_sun_map_add_casters_to_step(step, all_casters);
+		RendererSceneRender::RenderShadowData *step = _sun_map_add_step(RendererSceneRender::SunMapStep::TARGET_VALIDATION, p_light_instance, frame, w);
+		if (!step) {
+			break;
+		}
+		step->sun_step.clear_rect = step->sun_step.window_rect;
+		_sun_map_add_casters_to_step(*step, all_casters);
 	}
 
 	// Центр окна стоит на сетке текселей и отходит от своей группы на долю текселя.

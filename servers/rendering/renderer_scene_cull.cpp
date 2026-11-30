@@ -766,6 +766,10 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 		if (scenario && instance->indexer_id.is_valid()) {
 			_unpair_instance(instance);
 		}
+		// lestoroer#sun
+		if (scenario && instance->sun_changed_item.in_list()) {
+			scenario->sun_map.changed.remove(&instance->sun_changed_item);
+		}
 
 		if (instance->mesh_instance.is_valid()) {
 			RSG::mesh_storage->mesh_instance_free(instance->mesh_instance);
@@ -795,6 +799,10 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				if (scenario && light->D) {
 					scenario->directional_lights.erase(light->D);
 					light->D = nullptr;
+				}
+				// lestoroer#sun
+				if (scenario && scenario->sun_map.light_instance == light->instance) {
+					_sun_map_deactivate(scenario);
 				}
 				RSG::light_storage->light_instance_free(light->instance);
 			} break;
@@ -1030,6 +1038,10 @@ void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {
 				if (light->D) {
 					instance->scenario->directional_lights.erase(light->D);
 					light->D = nullptr;
+				}
+				// lestoroer#sun
+				if (instance->scenario->sun_map.light_instance == light->instance) {
+					_sun_map_deactivate(instance->scenario);
 				}
 			} break;
 			case RSE::INSTANCE_REFLECTION_PROBE: {
@@ -4705,6 +4717,8 @@ bool RendererSceneCull::free(RID p_rid) {
 		scenario->instance_data.reset();
 		scenario->instance_visibility.reset();
 
+		// lestoroer#sun
+		_sun_map_deactivate(scenario);
 		// lestoroer#local-lights
 		if (scenario->local_lights) {
 			memdelete(scenario->local_lights);

@@ -2410,28 +2410,34 @@ void fragment_shader(in SceneData scene_data) {
 	normal_bias -= light_dir * dot(light_dir, normal_bias);                                     \
 	m_var.xyz += normal_bias;
 
-					// lestoroer#sun: Постоянная карта по кастерам. Одно окно читает вся сцена. Из нескольких точка читает первое, в которое попала; вне окон кастеров нет, и она освещена.
+					// lestoroer#sun: Постоянная карта по кастерам. Одно окно читает область [0, 1]; из нескольких точка читает первое, в которое попала. Вне окон кастеров нет, и точка освещена.
 					if (directional_lights.data[i].sun_window_count > 0) {
 						vec4 v = vec4(vertex, 1.0);
 						vec4 pssm_coord;
+						float sun_z_range = directional_lights.data[i].shadow_z_range.x;
 						bool in_window = true;
 						if (directional_lights.data[i].sun_window_count == 1) {
 							BIAS_FUNC(v, 0)
 							pssm_coord = directional_lights.data[i].shadow_matrix1 * v;
+							in_window = all(lessThan(abs(pssm_coord.xy - vec2(0.5)), vec2(0.5)));
 						} else {
 							vec2 first_window_uv = (directional_lights.data[i].shadow_matrix1 * v).xy;
 							if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[0].xy), directional_lights.data[i].sun_window_rects[0].zw))) {
 								BIAS_FUNC(v, 0)
 								pssm_coord = directional_lights.data[i].shadow_matrix1 * v;
+								sun_z_range = directional_lights.data[i].shadow_z_range.x;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[1].xy), directional_lights.data[i].sun_window_rects[1].zw))) {
 								BIAS_FUNC(v, 1)
 								pssm_coord = directional_lights.data[i].shadow_matrix2 * v;
+								sun_z_range = directional_lights.data[i].shadow_z_range.y;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[2].xy), directional_lights.data[i].sun_window_rects[2].zw))) {
 								BIAS_FUNC(v, 2)
 								pssm_coord = directional_lights.data[i].shadow_matrix3 * v;
+								sun_z_range = directional_lights.data[i].shadow_z_range.z;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[3].xy), directional_lights.data[i].sun_window_rects[3].zw))) {
 								BIAS_FUNC(v, 3)
 								pssm_coord = directional_lights.data[i].shadow_matrix4 * v;
+								sun_z_range = directional_lights.data[i].shadow_z_range.w;
 							} else {
 								in_window = false;
 							}
@@ -2439,7 +2445,21 @@ void fragment_shader(in SceneData scene_data) {
 						if (in_window) {
 							// Дальняя плоскость лежит сразу под кастерами, а получатели могут быть ниже: без подъёма такая точка проиграла бы сравнение с очищенной глубиной и попала в тень.
 							pssm_coord.z = max(pssm_coord.z, 0.00003);
-							shadow = sample_directional_pcf_shadow(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale, pssm_coord, scene_data.taa_frame_count);
+							vec2 blur_size = scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale;
+							// Контактное сужение радиуса PCF: убирает перехлёст фильтра через тонкие стенки (коробки, полки) при любом повороте,
+							// не трогая мягкость теней от окон и удалённых объектов.
+							if (sc_directional_soft_shadow_samples() > 0) {
+								float center_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), pssm_coord.xy, 0.0).r;
+								float blocker_dist = (center_z - pssm_coord.z) * sun_z_range;
+								if (blocker_dist > 0.0) {
+									blur_size *= clamp(blocker_dist / 0.12, 0.0, 1.0);
+								}
+							}
+							if (sc_directional_soft_shadow_samples() > 0 && all(lessThan(blur_size, scene_data.directional_shadow_pixel_size * 0.15))) {
+								shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(pssm_coord.xy, pssm_coord.z, 1.0));
+							} else {
+								shadow = sample_directional_pcf_shadow(directional_shadow_atlas, blur_size, pssm_coord, scene_data.taa_frame_count);
+							}
 						}
 					} else if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) { //version with soft shadows, more expensive
 						uint blend_count = 0;
@@ -2679,49 +2699,89 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef LIGHT_TRANSMITTANCE_USED
 			float transmittance_z = transmittance_depth;
 #ifndef SHADOWS_DISABLED
-			if (directional_lights.data[i].shadow_opacity > 0.001 && directional_lights.data[i].sun_window_count <= 1) { // lestoroer#sun
-				float depth_z = -vertex.z;
-
-				if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
-					vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.x, 1.0);
-					vec4 trans_coord = directional_lights.data[i].shadow_matrix1 * trans_vertex;
-					trans_coord /= trans_coord.w;
-
-					float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
-					shadow_z *= directional_lights.data[i].shadow_z_range.x;
-					float z = trans_coord.z * directional_lights.data[i].shadow_z_range.x;
-
-					transmittance_z = z - shadow_z;
-				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.y) {
-					vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.y, 1.0);
-					vec4 trans_coord = directional_lights.data[i].shadow_matrix2 * trans_vertex;
-					trans_coord /= trans_coord.w;
-
-					float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
-					shadow_z *= directional_lights.data[i].shadow_z_range.y;
-					float z = trans_coord.z * directional_lights.data[i].shadow_z_range.y;
-
-					transmittance_z = z - shadow_z;
-				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.z) {
-					vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.z, 1.0);
-					vec4 trans_coord = directional_lights.data[i].shadow_matrix3 * trans_vertex;
-					trans_coord /= trans_coord.w;
-
-					float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
-					shadow_z *= directional_lights.data[i].shadow_z_range.z;
-					float z = trans_coord.z * directional_lights.data[i].shadow_z_range.z;
-
-					transmittance_z = z - shadow_z;
+			if (directional_lights.data[i].shadow_opacity > 0.001) {
+				// lestoroer#sun: Поддержка многооконной карты солнца для пропускания света (transmittance/SSS).
+				if (directional_lights.data[i].sun_window_count > 0) {
+					vec4 trans_coord;
+					float z_range = 0.0;
+					bool in_window = true;
+					if (directional_lights.data[i].sun_window_count == 1) {
+						vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.x, 1.0);
+						trans_coord = directional_lights.data[i].shadow_matrix1 * trans_vertex;
+						z_range = directional_lights.data[i].shadow_z_range.x;
+						in_window = all(lessThan(abs(trans_coord.xy - vec2(0.5)), vec2(0.5)));
+					} else {
+						vec2 first_window_uv = (directional_lights.data[i].shadow_matrix1 * vec4(vertex, 1.0)).xy;
+						if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[0].xy), directional_lights.data[i].sun_window_rects[0].zw))) {
+							vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.x, 1.0);
+							trans_coord = directional_lights.data[i].shadow_matrix1 * trans_vertex;
+							z_range = directional_lights.data[i].shadow_z_range.x;
+						} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[1].xy), directional_lights.data[i].sun_window_rects[1].zw))) {
+							vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.y, 1.0);
+							trans_coord = directional_lights.data[i].shadow_matrix2 * trans_vertex;
+							z_range = directional_lights.data[i].shadow_z_range.y;
+						} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[2].xy), directional_lights.data[i].sun_window_rects[2].zw))) {
+							vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.z, 1.0);
+							trans_coord = directional_lights.data[i].shadow_matrix3 * trans_vertex;
+							z_range = directional_lights.data[i].shadow_z_range.z;
+						} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[3].xy), directional_lights.data[i].sun_window_rects[3].zw))) {
+							vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.w, 1.0);
+							trans_coord = directional_lights.data[i].shadow_matrix4 * trans_vertex;
+							z_range = directional_lights.data[i].shadow_z_range.w;
+						} else {
+							in_window = false;
+						}
+					}
+					if (in_window) {
+						float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+						shadow_z *= z_range;
+						float z = trans_coord.z * z_range;
+						transmittance_z = z - shadow_z;
+					}
 				} else {
-					vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.w, 1.0);
-					vec4 trans_coord = directional_lights.data[i].shadow_matrix4 * trans_vertex;
-					trans_coord /= trans_coord.w;
+					float depth_z = -vertex.z;
 
-					float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
-					shadow_z *= directional_lights.data[i].shadow_z_range.w;
-					float z = trans_coord.z * directional_lights.data[i].shadow_z_range.w;
+					if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
+						vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.x, 1.0);
+						vec4 trans_coord = directional_lights.data[i].shadow_matrix1 * trans_vertex;
+						trans_coord /= trans_coord.w;
 
-					transmittance_z = z - shadow_z;
+						float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+						shadow_z *= directional_lights.data[i].shadow_z_range.x;
+						float z = trans_coord.z * directional_lights.data[i].shadow_z_range.x;
+
+						transmittance_z = z - shadow_z;
+					} else if (depth_z < directional_lights.data[i].shadow_split_offsets.y) {
+						vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.y, 1.0);
+						vec4 trans_coord = directional_lights.data[i].shadow_matrix2 * trans_vertex;
+						trans_coord /= trans_coord.w;
+
+						float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+						shadow_z *= directional_lights.data[i].shadow_z_range.y;
+						float z = trans_coord.z * directional_lights.data[i].shadow_z_range.y;
+
+						transmittance_z = z - shadow_z;
+					} else if (depth_z < directional_lights.data[i].shadow_split_offsets.z) {
+						vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.z, 1.0);
+						vec4 trans_coord = directional_lights.data[i].shadow_matrix3 * trans_vertex;
+						trans_coord /= trans_coord.w;
+
+						float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+						shadow_z *= directional_lights.data[i].shadow_z_range.z;
+						float z = trans_coord.z * directional_lights.data[i].shadow_z_range.z;
+
+						transmittance_z = z - shadow_z;
+					} else {
+						vec4 trans_vertex = vec4(vertex - geo_normal * directional_lights.data[i].shadow_transmittance_bias.w, 1.0);
+						vec4 trans_coord = directional_lights.data[i].shadow_matrix4 * trans_vertex;
+						trans_coord /= trans_coord.w;
+
+						float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+						shadow_z *= directional_lights.data[i].shadow_z_range.w;
+						float z = trans_coord.z * directional_lights.data[i].shadow_z_range.w;
+
+						transmittance_z = z - shadow_z;
+					}
 				}
 			}
 #endif // !SHADOWS_DISABLED

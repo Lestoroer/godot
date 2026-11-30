@@ -14,4 +14,5 @@
 - [Callback POST_TEMPORAL](fork/post-temporal.md).
 - [Собственный локальный свет](fork/local-lights.md).
 - [Солнце по кастерам](fork/sun.md).
+- [Наполнитель коробки](fork/bead-filler.md).
 - [Самостоятельные исправления движка](fork/fixes.md).

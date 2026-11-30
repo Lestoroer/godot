@@ -52,7 +52,6 @@
   для Interior Star — `interior-star/feat-*` или `interior-star/fix-*`.
   Коммиты помечай `[Lestoroer]`.
 - `lestoroer/main` вливается в `interior-star/main`; обратного слияния нет.
-  Общий код проверяют в обеих играх, включая Quest для Voxel Underworld.
 - Не делай rebase или force-push интеграционных веток. Сборки в Git не добавляй.
 
 ## Обновление upstream и сборка
@@ -65,4 +64,3 @@
    Повседневная сборка — без `dev_build=yes`; проверь версию готового бинарника.
 4. Сборка и закрепление движка Interior Star — по [инструкции игры](../is-game/docs/run/README.md).
    После изменений рендера используй проверки [освещения](../is-game/game/features/lighting/subsystems/gi/README.md#проверки).
-   Для Quest пересобери также Android templates с модулями проекта Voxel Underworld.
