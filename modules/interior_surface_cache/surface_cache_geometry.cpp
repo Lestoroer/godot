@@ -72,9 +72,18 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	Dictionary operation_ms;
 	RenderingServer *server = RS::get_singleton();
 	const int surface_count = p_resource ? p_resource->get_surface_count() : server->mesh_get_surface_count(p_mesh);
-	ERR_FAIL_COND_V_MSG(surface_count == 0, Dictionary(), "Surface Cache: mesh has no surfaces.");
-	ERR_FAIL_COND_V_MSG(p_surface_sides.size() != surface_count, Dictionary(), "Surface Cache: sides are required for every surface.");
-	ERR_FAIL_COND_V(p_source && p_source->size() != surface_count, Dictionary());
+	if (surface_count == 0) {
+		WARN_PRINT_ONCE("Surface Cache: skipping mesh with no surfaces.");
+		return Dictionary();
+	}
+	if (p_surface_sides.size() != surface_count) {
+		WARN_PRINT_ONCE("Surface Cache: skipping mesh with mismatched surface side metadata.");
+		return Dictionary();
+	}
+	if (p_source && p_source->size() != surface_count) {
+		WARN_PRINT_ONCE("Surface Cache: skipping mesh with mismatched surface data.");
+		return Dictionary();
+	}
 	const RID mesh_rid = p_resource ? p_resource->get_rid() : p_mesh;
 	const int shape_count = server->mesh_get_blend_shape_count(mesh_rid);
 	LocalVector<RenderingServerTypes::SurfaceData> sources;
@@ -88,16 +97,25 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	for (int surface = 0; surface < surface_count; ++surface) {
 		sources[surface] = p_source ? (*p_source)[surface] : server->mesh_get_surface(mesh_rid, surface);
 		const RenderingServerTypes::SurfaceData &data = sources[surface];
-		ERR_FAIL_COND_V(data.primitive != RSE::PRIMITIVE_TRIANGLES || data.vertex_count == 0 || (data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES), Dictionary());
+		if (data.primitive != RSE::PRIMITIVE_TRIANGLES || data.vertex_count == 0 || (data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
+			WARN_PRINT_ONCE("Surface Cache: skipping mesh with non-triangle, empty, or 2D surface.");
+			return Dictionary();
+		}
 		uint32_t offsets[RSE::ARRAY_MAX];
 		uint32_t vertex_size, normal_size, attribute_size, skin_size;
 		server->mesh_surface_make_offsets_from_format(data.format, data.vertex_count, data.index_count, offsets, vertex_size, normal_size, attribute_size, skin_size);
-		ERR_FAIL_COND_V(size_t(data.vertex_data.size()) < size_t(data.vertex_count) * vertex_size, Dictionary());
+		if (size_t(data.vertex_data.size()) < size_t(data.vertex_count) * vertex_size) {
+			WARN_PRINT_ONCE("Surface Cache: skipping mesh with truncated vertex buffer.");
+			return Dictionary();
+		}
 		positions[surface] = _ray_vertices(data, vertex_size);
 		if (data.index_count > 0) {
 			indices[surface] = data.index_data;
 			index_sizes[surface] = data.index_data.size() / data.index_count;
-			ERR_FAIL_COND_V(index_sizes[surface] != 2 && index_sizes[surface] != 4, Dictionary());
+			if (index_sizes[surface] != 2 && index_sizes[surface] != 4) {
+				WARN_PRINT_ONCE("Surface Cache: skipping mesh with unsupported index stride.");
+				return Dictionary();
+			}
 		} else {
 			indices[surface].resize_uninitialized(size_t(data.vertex_count) * sizeof(uint32_t));
 			uint32_t *index = reinterpret_cast<uint32_t *>(indices[surface].ptrw());
@@ -106,7 +124,10 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 			}
 			index_sizes[surface] = sizeof(uint32_t);
 		}
-		ERR_FAIL_COND_V((indices[surface].size() / index_sizes[surface]) % 3 != 0, Dictionary());
+		if ((indices[surface].size() / index_sizes[surface]) % 3 != 0) {
+			WARN_PRINT_ONCE("Surface Cache: skipping mesh with incomplete triangles.");
+			return Dictionary();
+		}
 	}
 	operation_ms["mesh_read"] = (OS::get_singleton()->get_ticks_usec() - stage_start) / 1000.0;
 
@@ -130,12 +151,18 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	LocalVector<double> area_cdf;
 	for (int surface = 0; surface < surface_count; surface++) {
 		const int sides = p_surface_sides[surface];
-		ERR_FAIL_COND_V_MSG(sides != 1 && sides != 2, Dictionary(), "Surface Cache: a surface has one or two sides.");
+		if (sides != 1 && sides != 2) {
+			WARN_PRINT_ONCE("Surface Cache: skipping mesh with invalid surface side count.");
+			return Dictionary();
+		}
 		const Vector3 *position = reinterpret_cast<const Vector3 *>(positions[surface].ptr());
 		const uint16_t *narrow = index_sizes[surface] == 2 ? reinterpret_cast<const uint16_t *>(indices[surface].ptr()) : nullptr;
 		const uint32_t *wide = reinterpret_cast<const uint32_t *>(indices[surface].ptr());
 		const int triangle_count = (indices[surface].size() / index_sizes[surface]) / 3;
-		ERR_FAIL_COND_V(triangle_count <= 0, Dictionary());
+		if (triangle_count <= 0) {
+			WARN_PRINT_ONCE("Surface Cache: skipping mesh with zero triangles.");
+			return Dictionary();
+		}
 		area_cdf.resize(triangle_count);
 		double total_area = 0.0;
 		for (int t = 0; t < triangle_count; t++) {
@@ -223,7 +250,10 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 			uint32_t shape_vertex_size, shape_normal_size, shape_attribute_size, shape_skin_size;
 			server->mesh_surface_make_offsets_from_format(source.format & RSE::ARRAY_FORMAT_BLEND_SHAPE_MASK, source.vertex_count, 0, offsets, shape_vertex_size, shape_normal_size, shape_attribute_size, shape_skin_size);
 			const size_t shape_bytes = size_t(shape_vertex_size + shape_normal_size) * source.vertex_count;
-			ERR_FAIL_COND_V(size_t(source.blend_shape_data.size()) != shape_bytes * shape_count, Dictionary());
+			if (size_t(source.blend_shape_data.size()) != shape_bytes * shape_count) {
+				WARN_PRINT_ONCE("Surface Cache: skipping mesh with mismatched blend shape buffer.");
+				return Dictionary();
+			}
 			for (int shape = 0; shape < shape_count; ++shape) {
 				shapes.append_array(_remap_vertices(source.blend_shape_data.ptr() + shape_bytes * shape, shape_vertex_size, shape_normal_size, source.vertex_count, remap));
 			}
