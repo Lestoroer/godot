@@ -330,7 +330,13 @@ void SurfaceCacheWorldRD::update_world() {
 		}
 	}
 	mark("SurfaceCache tlas end", true);
-	light_store.sync_emitters(&SurfaceCacheWorldRD::resolve_emitter, this);
+	if (light_store.sync_emitters(&SurfaceCacheWorldRD::resolve_emitter, this) && frame > 0) {
+		emission_change_pending = true;
+	}
+	if (emission_change_pending) {
+		device->buffer_update(buffers[WORLD_EVENTS], 4, sizeof(world_milliseconds), &world_milliseconds);
+		emission_change_pending = false;
+	}
 	if (light_store.is_dirty()) {
 		upload_lights();
 		light_store.clear_dirty();
@@ -810,12 +816,15 @@ void SurfaceCacheWorldRD::receive_opacity(const PackedByteArray &data, uint64_t 
 		PackedByteArray opaque;
 		opaque.resize(surface_count);
 		bool lost = false;
+		bool any_emissive = false;
 		for (int surface = 0; surface < opaque.size(); ++surface) {
 			uint32_t flags = 0;
 			memcpy(&flags, data.ptr() + uint64_t(state.first_surface + surface) * 4, 4);
-			opaque.set(surface, flags == 0);
+			opaque.set(surface, (flags & 1u) == 0u);
+			any_emissive |= (flags & 2u) != 0u;
 			lost |= surface < state.opaque.size() && state.opaque[surface] == 1 && opaque[surface] == 0;
 		}
+		state.emissive = any_emissive;
 		if (opaque != state.opaque) {
 			state.opaque = opaque;
 			acceleration.queue_update(source);
@@ -850,11 +859,29 @@ void SurfaceCacheWorldRD::upload_lights() {
 
 void SurfaceCacheWorldRD::remove_instance(RID source) {
 	Instance *state = instances[source];
+	const int surface_count = int(state->shared->surfaces.size());
 	acceleration.remove(source);
 	change_tracker.note(source, state->bounds);
+	if (!disposed && device) {
+		if (state->emissive) {
+			emission_change_pending = true;
+		}
+		if (state->first_surface >= 0 && surface_count > 0) {
+			const uint32_t mat_offset = uint32_t(state->first_surface) * MATERIAL_BYTES;
+			const uint32_t mat_bytes = uint32_t(surface_count) * MATERIAL_BYTES;
+			if (buffers[MATERIALS].is_valid() && mat_offset + mat_bytes <= capacities[MATERIALS]) {
+				device->buffer_clear(buffers[MATERIALS], mat_offset, mat_bytes);
+			}
+			const uint32_t flag_offset = uint32_t(state->first_surface) * 4;
+			const uint32_t flag_bytes = uint32_t(surface_count) * 4;
+			if (buffers[SURFACE_FLAGS].is_valid() && flag_offset + flag_bytes <= capacities[SURFACE_FLAGS]) {
+				device->buffer_clear(buffers[SURFACE_FLAGS], flag_offset, flag_bytes);
+			}
+		}
+	}
 	RenderingServer::get_singleton()->instance_set_surface_cache_ids(source, PackedInt32Array());
 	triangle_total -= state->triangle_count;
-	surface_ranges.release(state->first_surface, state->shared->surfaces.size());
+	surface_ranges.release(state->first_surface, surface_count);
 	if (state->blas.is_valid()) {
 		device->free_rid(state->blas);
 	}

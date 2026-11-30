@@ -25,7 +25,20 @@ uint surface_cache_hash(uint x) {
 }
 
 uint surface_cache_hash_room(vec3 position) {
-	for (uint room = 0u; room < surface_cache_hash_rooms.header.x; room++) {
+	uint count = surface_cache_hash_rooms.header.x;
+	if (count == 0u) {
+		return 0u;
+	}
+	if (surface_cache_hash_rooms.header.z != 0u) {
+		for (uint room = 0u; room < count; room++) {
+			uint base = room * 2u;
+			if (all(greaterThanEqual(position, surface_cache_hash_rooms.data[base].xyz)) && all(lessThanEqual(position, surface_cache_hash_rooms.data[base + 1u].xyz))) {
+				return room + 1u;
+			}
+		}
+		return 0u;
+	}
+	for (uint room = 0u; room < count; room++) {
 		uint base = room * 5u;
 		vec3 local = vec3(dot(surface_cache_hash_rooms.data[base].xyz, position) + surface_cache_hash_rooms.data[base].w,
 				dot(surface_cache_hash_rooms.data[base + 1u].xyz, position) + surface_cache_hash_rooms.data[base + 1u].w,
