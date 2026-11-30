@@ -437,7 +437,9 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 	// Assume we are going to build this acceleration structure
 	acceleration_structure.draw_tracker->usage = RDG::RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
 
+	acceleration_structure.flags = p_flags;
 	acceleration_structure.max_instance_count = p_max_instance_count;
+	acceleration_structure.built_instance_count = 0;
 
 	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
 #ifdef DEV_ENABLED
@@ -478,7 +480,7 @@ Error RenderingDevice::blas_build(RID p_blas, bool p_keep_build_memory) {
 	return OK;
 }
 
-Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances) {
+Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances, bool p_update) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 
 	ERR_FAIL_COND_V_MSG(draw_list.active, ERR_INVALID_PARAMETER, "Building TLAS is forbidden during creation of a draw list.");
@@ -580,8 +582,12 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 		driver->acceleration_structure_instance_write(instance_buffer.data_ptr + instance_buffer_offset + (instance_size * i), rdd_instance);
 	}
 
-	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, instance_buffer.driver_id, instance_buffer_offset, p_instances.size(), tlas->draw_tracker, draw_trackers);
+	// Fork(Lestoroer): in-place TLAS refit is valid only when created with ALLOW_UPDATE_BIT and instance count is unchanged.
+	const bool do_update = p_update && !tlas->invalidated && tlas->flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) &&
+			p_instances.size() > 0 && p_instances.size() == tlas->built_instance_count;
+	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, instance_buffer.driver_id, instance_buffer_offset, p_instances.size(), tlas->draw_tracker, draw_trackers, do_update);
 
+	tlas->built_instance_count = p_instances.size();
 	tlas->invalidated = false;
 
 	return OK;

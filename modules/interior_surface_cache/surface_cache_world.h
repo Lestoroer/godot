@@ -4,6 +4,7 @@
 #include "surface_cache_capture.h"
 #include "surface_cache_changes.h"
 #include "surface_cache_lights.h"
+#include "surface_cache_moved.h"
 #include "surface_cache_runtime.h"
 #include "surface_cache_tlas.h"
 
@@ -22,16 +23,11 @@ class SurfaceCacheWorldRD : public RefCounted {
 		WORLD_EVENTS,
 		SURFACE_FLAGS,
 		CHANGES,
+		MOVED_GROUPS,
 		BUFFER_COUNT };
 	enum Pass { POSE,
 		MATERIAL,
 		PASS_COUNT };
-	enum ChangeKind { REMOVE,
-		LIGHT,
-		ADD,
-		REPLACE,
-		MOVE_OR_POSE,
-		RECAPTURE };
 	enum AddResult { ADD_OK,
 		ADD_SKIPPED,
 		ADD_FAILED };
@@ -57,6 +53,7 @@ class SurfaceCacheWorldRD : public RefCounted {
 		AABB bounds;
 		Transform3D transform;
 		PackedInt32Array sides;
+		PackedByteArray cpu_opaque;
 		bool deformed = false;
 		bool emissive = false;
 		bool surfaces_written = false, geometry_dirty = true, pose_dirty = true, capture_dirty = true;
@@ -67,7 +64,7 @@ class SurfaceCacheWorldRD : public RefCounted {
 		RID blas;
 	};
 	struct Counters {
-		int64_t captures = 0, geometry_updates = 0, blas_builds = 0, tlas_builds = 0, layouts = 0;
+		int64_t captures = 0, geometry_updates = 0, blas_builds = 0, tlas_builds = 0, tlas_refits = 0, layouts = 0;
 		double frame_ms = 0, layouts_ms = 0, captures_ms = 0, tlas_ms = 0, gather_ms = 0;
 		double initialize_ms = 0, mesh_prepare_ms = 0, blas_ms = 0, capacity_ms = 0, geometry_ms = 0;
 		double mesh_read_ms = 0, mesh_layout_ms = 0, mesh_pack_ms = 0, capture_mesh_ms = 0, capture_allocate_ms = 0, capture_draw_ms = 0;
@@ -110,23 +107,26 @@ class SurfaceCacheWorldRD : public RefCounted {
 	SurfaceCache::Kernel kernels[PASS_COUNT];
 	SurfaceCache::MaterialCapture material_capture;
 	SurfaceCache::ChangeTracker change_tracker;
+	SurfaceCache::MovedGroupsBuilder moved_builder;
+	LocalVector<uint8_t> moved_bytes;
+	Vector2i frame_moved_counts;
+	uint32_t uploaded_moved_groups = 0;
 	SurfaceCache::LightStore light_store;
 	SurfaceCache::AccelerationWorld acceleration;
 	Vector2i capture_dimensions;
 	Array rooms;
 	bool rooms_dirty = false;
 	RID dummy;
-	HashMap<RID, RenderingServerTypes::SurfaceCacheChange> deferred_changes;
-	TypedArray<Dictionary> frame_moves;
+	// Раздельные очереди: отложенные добавления/замены и отложенные перезахваты материалов не блокируют перемещения.
+	HashMap<RID, RenderingServerTypes::SurfaceCacheChange> deferred_adds;
+	HashSet<RID> deferred_recaptures;
 	Array opacity_states;
-	bool initialized = false, disposed = false, opacity_pending = false, opacity_requested = false, emission_change_pending = false;
+	bool initialized = false, disposed = false, opacity_pending = false, opacity_requested = false, emission_change_pending = false, world_starting = false;
 	uint64_t capture_serial = 0, next_generation = 0;
 	int64_t frame = 0;
 	double world_seconds = 0;
 	Vector3 view_origin;
 	bool has_view = false;
-	int64_t prepared_triangles = 0;
-	double prepare_ms_per_triangle = 0.0003;
 	double cpu_submit_ms = 0;
 	double view_resource_ms = 0;
 	Mutex state_mutex;
@@ -141,9 +141,7 @@ class SurfaceCacheWorldRD : public RefCounted {
 	void render_frame();
 	void update_world();
 	String render_view(RenderData *p_data);
-	Vector<RenderingServerTypes::SurfaceCacheChange> take_changes();
 	int triangle_count(RID p_base) const;
-	ChangeKind change_kind(const RenderingServerTypes::SurfaceCacheChange &p_change) const;
 	bool initialize_gpu();
 	AddResult add_instance(const RenderingServerTypes::SurfaceCacheChange &p_change, const HashMap<RID, Vector<RenderingServerTypes::SurfaceData>> &p_sources);
 	void remove_instance(RID p_source);
@@ -154,11 +152,12 @@ class SurfaceCacheWorldRD : public RefCounted {
 	RID build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build = true);
 	bool ensure_capacity();
 	void required_sizes(uint32_t *r_sizes) const;
-	void fit_capacity();
 	void update_geometry(Instance &r_state);
-	void write_surfaces(Instance &r_state);
+	void write_surfaces_batch(const LocalVector<Instance *> &p_dirty);
+	void clear_capture_flags_batch(const LocalVector<Instance *> &p_dirty);
 	void capture_material(Instance &r_state);
 	bool write_changes();
+	bool write_moved_groups();
 	void upload_lights();
 	void request_opacity();
 	void receive_opacity(const PackedByteArray &p_data, uint64_t p_serial, const Array &p_states);
@@ -182,6 +181,19 @@ public:
 	Dictionary get_operation_ms() const;
 	Dictionary buffer_report() const;
 	Dictionary get_probe_resources() const;
+	static Dictionary pack_moved_groups(const TypedArray<Dictionary> &p_moves);
+	static PackedByteArray pack_gather_view(
+			const Projection &p_projection,
+			const Transform3D &p_camera,
+			const Projection &p_prev_view_proj,
+			const Vector3 &p_prev_camera_pos,
+			const Vector4i &p_size_frame_div,
+			const Vector4i &p_probe_grid,
+			const Vector4i &p_counts_moved,
+			const Vector4i &p_state_flags,
+			const Vector4 &p_time,
+			const PackedFloat32Array &p_profile_floats,
+			const PackedInt32Array &p_profile_ints);
 	static void set_measure_gpu_time(bool p_enabled) { measure_gpu_time.store(p_enabled, std::memory_order_relaxed); }
 	static double get_gpu_time_ms() { return gpu_time_ms.load(std::memory_order_relaxed); }
 };

@@ -658,25 +658,33 @@ Vector<RenderingServerTypes::SurfaceCacheChange> RendererSceneCull::scenario_sur
 			} else {
 				data.deformed = instance->mesh_instance.is_valid();
 				data.mesh_revision = RSG::mesh_storage->mesh_get_geometry_revision(instance->base);
-				bool displacement = RSG::material_storage->material_has_shader_displacement(instance->material_overlay);
-				if (instance->material_override.is_valid()) {
-					displacement |= RSG::material_storage->material_has_shader_displacement(instance->material_override);
-				} else {
-					for (int i = 0; i < instance->materials.size(); i++) {
-						RID material = instance->materials[i].is_valid() ? instance->materials[i] : RSG::mesh_storage->mesh_surface_get_material(instance->base, i);
-						displacement |= RSG::material_storage->material_has_shader_displacement(material);
+				const bool need_material_info = !instance->surface_cache_registered ||
+						(entry.value & (RenderingServerTypes::SURFACE_CACHE_DIRTY_BASE | RenderingServerTypes::SURFACE_CACHE_DIRTY_MATERIAL)) != 0;
+				if (need_material_info) {
+					const int surface_count = RSG::mesh_storage->mesh_get_surface_count(instance->base);
+					bool displacement = RSG::material_storage->material_has_shader_displacement(instance->material_overlay);
+					const bool overlay_two_sided = instance->material_overlay.is_valid() && RSG::material_storage->material_is_surface_cache_two_sided(instance->material_overlay);
+					const bool overlay_opaque = instance->material_overlay.is_null() || RSG::material_storage->material_is_surface_cache_opaque(instance->material_overlay);
+					const bool has_override = instance->material_override.is_valid();
+					if (has_override) {
+						displacement |= RSG::material_storage->material_has_shader_displacement(instance->material_override);
 					}
-				}
-				data.shader_displacement = displacement;
-				const bool overlay_two_sided = instance->material_overlay.is_valid() && RSG::material_storage->material_is_surface_cache_two_sided(instance->material_overlay);
-				data.surface_sides.resize(RSG::mesh_storage->mesh_get_surface_count(instance->base));
-				for (int i = 0; i < data.surface_sides.size(); i++) {
-					RID material = instance->material_override;
-					if (material.is_null()) {
-						material = i < instance->materials.size() && instance->materials[i].is_valid() ? instance->materials[i] : RSG::mesh_storage->mesh_surface_get_material(instance->base, i);
+					data.surface_sides.resize(surface_count);
+					data.surface_opaque.resize(surface_count);
+					int32_t *sides_w = data.surface_sides.ptrw();
+					uint8_t *opaque_w = data.surface_opaque.ptrw();
+					for (int i = 0; i < surface_count; i++) {
+						RID material = has_override
+								? instance->material_override
+								: (i < instance->materials.size() && instance->materials[i].is_valid() ? instance->materials[i] : RSG::mesh_storage->mesh_surface_get_material(instance->base, i));
+						if (!has_override) {
+							displacement |= RSG::material_storage->material_has_shader_displacement(material);
+						}
+						const bool two_sided = overlay_two_sided || material.is_null() || RSG::material_storage->material_is_surface_cache_two_sided(material);
+						sides_w[i] = two_sided ? 2 : 1;
+						opaque_w[i] = (overlay_opaque && RSG::material_storage->material_is_surface_cache_opaque(material)) ? 1 : 0;
 					}
-					const bool two_sided = overlay_two_sided || material.is_null() || RSG::material_storage->material_is_surface_cache_two_sided(material);
-					data.surface_sides.write[i] = two_sided ? 2 : 1;
+					data.shader_displacement = displacement;
 				}
 			}
 		}
@@ -1804,8 +1812,12 @@ void RendererSceneCull::instance_surface_cache_capture(RID p_instance, RID p_cha
 	ERR_FAIL_NULL(source);
 	ERR_FAIL_NULL(chart);
 	ERR_FAIL_COND(source->base_type != RSE::INSTANCE_MESH || chart->base_type != RSE::INSTANCE_MESH);
-	instance_attach_skeleton(p_chart_instance, source->skeleton);
-	update_dirty_instances();
+	if (chart->skeleton != source->skeleton) {
+		instance_attach_skeleton(p_chart_instance, source->skeleton);
+	}
+	if (source->update_item.in_list() || chart->update_item.in_list()) {
+		update_dirty_instances();
+	}
 	InstanceGeometryData *source_geometry = static_cast<InstanceGeometryData *>(source->base_data);
 	InstanceGeometryData *chart_geometry = static_cast<InstanceGeometryData *>(chart->base_data);
 	ERR_FAIL_NULL(source_geometry);

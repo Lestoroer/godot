@@ -11,10 +11,13 @@ namespace SurfaceCache {
 bool LightStore::set_emitters(const Array &p_emitters) {
 	ERR_FAIL_COND_V_MSG(p_emitters.size() > MAX_EMITTERS, false, vformat("Surface Cache supports %d emitters, got %d", MAX_EMITTERS, p_emitters.size()));
 	emitters.clear();
+	emitter_instances.clear();
 	for (int i = 0; i < p_emitters.size(); ++i) {
 		Dictionary entry = p_emitters[i];
 		ERR_FAIL_COND_V_MSG(!entry.has("instance") || !entry.has("surface") || !entry.has("rect"), false, "Surface Cache emitter needs instance, surface and rect");
-		emitters.push_back({ entry["instance"], entry["surface"], entry["rect"] });
+		RID inst = entry["instance"];
+		emitters.push_back({ inst, entry["surface"], entry["rect"] });
+		emitter_instances.insert(inst);
 	}
 	dirty = true;
 	return true;

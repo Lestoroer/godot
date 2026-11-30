@@ -77,6 +77,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	// lestoroer#gi
 	surface_cache_global_invariant = false;
 	surface_cache_presentation = false;
+	uses_surface_cache_transmission = false;
 	uses_vertex = false;
 	uses_position = false;
 	uses_sss = false;
@@ -133,6 +134,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["ALPHA_HASH_SCALE"] = &uses_alpha_clip;
 	actions.usage_flag_pointers["ALPHA_ANTIALIASING_EDGE"] = &uses_alpha_antialiasing;
 	actions.usage_flag_pointers["ALPHA_TEXTURE_COORDINATE"] = &uses_alpha_antialiasing;
+	actions.usage_flag_pointers["SURFACE_CACHE_TRANSMISSION"] = &uses_surface_cache_transmission;
 	actions.render_mode_flags["depth_prepass_alpha"] = &uses_depth_prepass_alpha;
 
 	actions.usage_flag_pointers["SSS_STRENGTH"] = &uses_sss;

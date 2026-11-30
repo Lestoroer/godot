@@ -96,6 +96,10 @@ void MaterialCapture::free_resources(RD *p_device) {
 		*tex = RID();
 	}
 	size = Vector2i();
+	cached_set = RID();
+	cached_materials = RID();
+	cached_world_events = RID();
+	cached_surface_flags = RID();
 }
 
 void MaterialCapture::free_if_idle(RD *p_device, int64_t p_frame, int64_t p_idle_frames) {
@@ -104,23 +108,31 @@ void MaterialCapture::free_if_idle(RD *p_device, int64_t p_frame, int64_t p_idle
 	}
 }
 
-void MaterialCapture::run(RD *p_device, const Kernel &p_kernel, RID p_source, RID p_chart, RID p_materials, RID p_world_events, RID p_surface_flags, int p_first_surface, int p_surface_count, int p_columns, int p_square, const Vector2i &p_geometry_size, int64_t p_frame, double &r_draw_ms) {
+void MaterialCapture::run(RD *p_device, const Kernel &p_kernel, RID p_source, RID p_chart, RID p_materials, RID p_world_events, RID p_surface_flags, int p_first_surface, int p_surface_count, int p_columns, int p_square, const Vector2i &p_geometry_size, int64_t p_frame, double &r_draw_ms, bool p_clear_flags) {
 	last_frame = p_frame;
-	p_device->buffer_clear(p_surface_flags, p_first_surface * 4, p_surface_count * 4);
-	LocalVector<RD::Uniform> bindings;
-	for (RID rid : { p_materials, p_world_events, p_surface_flags }) {
-		bindings.push_back(uniform(bindings.size(), RD::UNIFORM_TYPE_STORAGE_BUFFER, rid));
+	if (p_clear_flags) {
+		p_device->buffer_clear(p_surface_flags, p_first_surface * 4, p_surface_count * 4);
 	}
-	for (RID tex : textures) {
-		bindings.push_back(uniform(bindings.size(), RD::UNIFORM_TYPE_IMAGE, tex));
+	if (!cached_set.is_valid() || cached_materials != p_materials || cached_world_events != p_world_events || cached_surface_flags != p_surface_flags || !p_device->uniform_set_is_valid(cached_set)) {
+		LocalVector<RD::Uniform> bindings;
+		bindings.reserve(7);
+		for (RID rid : { p_materials, p_world_events, p_surface_flags }) {
+			bindings.push_back(uniform(bindings.size(), RD::UNIFORM_TYPE_STORAGE_BUFFER, rid));
+		}
+		for (RID tex : textures) {
+			bindings.push_back(uniform(bindings.size(), RD::UNIFORM_TYPE_IMAGE, tex));
+		}
+		cached_set = cached(p_kernel, bindings);
+		cached_materials = p_materials;
+		cached_world_events = p_world_events;
+		cached_surface_flags = p_surface_flags;
 	}
-	RID set = cached(p_kernel, bindings);
 	{
 		ScopeTimer draw_timer(r_draw_ms);
 		RenderingServer::get_singleton()->instance_surface_cache_capture(p_source, p_chart, framebuffer, Rect2i(Vector2i(), p_geometry_size));
 	}
 	int32_t push[] = { p_first_surface, p_surface_count, p_columns, p_square };
-	p_kernel.dispatch(set, push, sizeof(push), Vector3i(p_surface_count, 1, 1));
+	p_kernel.dispatch(cached_set, push, sizeof(push), Vector3i(p_surface_count, 1, 1));
 }
 
 } // namespace SurfaceCache

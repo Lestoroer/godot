@@ -21,4 +21,17 @@
   [rendering_device.h](../servers/rendering/rendering_device.h),
   [RenderingDevice.xml](../doc/classes/RenderingDevice.xml).
 
+- **Инкрементальное обновление (refit) TLAS через флаг `update`** —
+  [rendering_device.cpp](../servers/rendering/rendering_device.cpp),
+  [rendering_device.h](../servers/rendering/rendering_device.h),
+  [rendering_device_graph.cpp](../servers/rendering/rendering_device_graph.cpp),
+  [rendering_device_graph.h](../servers/rendering/rendering_device_graph.h),
+  [rendering_device_driver.h](../servers/rendering/rendering_device_driver.h),
+  [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
+  [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h),
+  [rendering_device_driver_d3d12.cpp](../drivers/d3d12/rendering_device_driver_d3d12.cpp),
+  [rendering_device_driver_d3d12.h](../drivers/d3d12/rendering_device_driver_d3d12.h),
+  [rendering_device_driver_metal.cpp](../drivers/metal/rendering_device_driver_metal.cpp),
+  [rendering_device_driver_metal.h](../drivers/metal/rendering_device_driver_metal.h).
+
 Общие исправления существующего RT — [fixes](fixes.md).

@@ -30,15 +30,19 @@ public:
 	typedef bool (*InstanceResolver)(const void *p_ctx, RID p_source, InstanceDesc &r_desc);
 
 private:
+	static constexpr uint32_t MAX_REFITS_BEFORE_REBUILD = 32;
+
 	RID tlas;
 	int capacity = 0;
+	bool structure_dirty = true;
+	uint32_t refit_count = 0;
 	LocalVector<RD::AccelerationStructureInstance> instances;
 	LocalVector<RID> owners;
 	HashMap<RID, int> owner_indices;
 	LocalVector<RID> pending_add;
 	HashMap<RID, bool> pending_update;
 
-	void write_instance(int p_index, const InstanceDesc &p_desc);
+	bool write_instance(int p_index, const InstanceDesc &p_desc);
 
 public:
 	static RID create_blas(RD *p_device, const LocalVector<SurfaceDesc> &p_surfaces, bool p_build, double &r_blas_ms, int64_t &r_blas_builds);
@@ -50,7 +54,7 @@ public:
 	bool has_pending_updates() const { return !pending_update.is_empty(); }
 	bool is_valid() const { return tlas.is_valid(); }
 	RID get_tlas() const { return tlas; }
-	bool rebuild(RD *p_device, InstanceResolver p_resolve, const void *p_ctx, double &r_tlas_ms, int64_t &r_tlas_builds);
+	bool rebuild(RD *p_device, InstanceResolver p_resolve, const void *p_ctx, double &r_tlas_ms, int64_t &r_tlas_builds, int64_t &r_tlas_refits);
 	void clear(RD *p_device);
 };
 

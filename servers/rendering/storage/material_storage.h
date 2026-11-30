@@ -93,6 +93,7 @@ public:
 	virtual bool material_has_shader_displacement(RID p_material) { return false; }
 	virtual bool material_is_surface_cache_presentation(RID p_material) { return false; }
 	virtual bool material_is_surface_cache_two_sided(RID p_material) { return true; }
+	virtual bool material_is_surface_cache_opaque(RID p_material) { return false; }
 	virtual bool material_casts_shadows(RID p_material) = 0;
 	virtual RSE::CullMode material_get_cull_mode(RID p_material) const = 0;
 

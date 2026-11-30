@@ -3,6 +3,7 @@
 
 #include "core/math/transform_3d.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/variant/array.h"
@@ -28,6 +29,7 @@ public:
 private:
 	HashMap<RID, PackedByteArray> lights;
 	LocalVector<Emitter> emitters;
+	HashSet<RID> emitter_instances;
 	PackedByteArray emitter_records;
 	int active_emitters = 0;
 	TypedArray<PackedByteArray> pending_changes;
@@ -40,6 +42,7 @@ private:
 
 public:
 	bool set_emitters(const Array &p_emitters);
+	bool has_emitter_instance(RID p_instance) const { return emitter_instances.has(p_instance); }
 	bool remove_light(RID p_source);
 	bool upsert_light(RID p_source, const RenderingServerTypes::SurfaceCacheChange &p_change);
 	void mark_sky_changed() { sky_changed = true; }
