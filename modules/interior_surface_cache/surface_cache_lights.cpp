@@ -90,7 +90,7 @@ void LightStore::note_light_change(const PackedByteArray &p_previous, const Pack
 	pending_changes.push_back(pair);
 }
 
-void LightStore::sync_emitters(EmitterResolver p_resolve, const void *p_ctx) {
+bool LightStore::sync_emitters(EmitterResolver p_resolve, const void *p_ctx) {
 	PackedByteArray records;
 	int count = 0;
 	for (const Emitter &emitter : emitters) {
@@ -112,7 +112,9 @@ void LightStore::sync_emitters(EmitterResolver p_resolve, const void *p_ctx) {
 		emitter_records = records;
 		active_emitters = count;
 		dirty = true;
+		return true;
 	}
+	return false;
 }
 
 PackedByteArray LightStore::build_gpu_buffer() const {

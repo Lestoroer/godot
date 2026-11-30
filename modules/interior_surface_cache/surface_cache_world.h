@@ -58,6 +58,7 @@ class SurfaceCacheWorldRD : public RefCounted {
 		Transform3D transform;
 		PackedInt32Array sides;
 		bool deformed = false;
+		bool emissive = false;
 		bool surfaces_written = false, geometry_dirty = true, pose_dirty = true, capture_dirty = true;
 		uint64_t capture_serial = 0, opacity_serial = 0;
 		PackedByteArray opaque;
@@ -118,7 +119,7 @@ class SurfaceCacheWorldRD : public RefCounted {
 	HashMap<RID, RenderingServerTypes::SurfaceCacheChange> deferred_changes;
 	TypedArray<Dictionary> frame_moves;
 	Array opacity_states;
-	bool initialized = false, disposed = false, opacity_pending = false, opacity_requested = false;
+	bool initialized = false, disposed = false, opacity_pending = false, opacity_requested = false, emission_change_pending = false;
 	uint64_t capture_serial = 0, next_generation = 0;
 	int64_t frame = 0;
 	double world_seconds = 0;

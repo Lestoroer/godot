@@ -43,7 +43,7 @@ public:
 	bool remove_light(RID p_source);
 	bool upsert_light(RID p_source, const RenderingServerTypes::SurfaceCacheChange &p_change);
 	void mark_sky_changed() { sky_changed = true; }
-	void sync_emitters(EmitterResolver p_resolve, const void *p_ctx);
+	bool sync_emitters(EmitterResolver p_resolve, const void *p_ctx);
 	bool is_dirty() const { return dirty; }
 	void clear_dirty() { dirty = false; }
 	PackedByteArray build_gpu_buffer() const;
