@@ -2,7 +2,15 @@
 
 - **Мир GI и его ресурсы** —
   [surface_cache_world.cpp](../modules/interior_surface_cache/surface_cache_world.cpp),
-  [surface_cache_world.h](../modules/interior_surface_cache/surface_cache_world.h).
+  [surface_cache_world.h](../modules/interior_surface_cache/surface_cache_world.h),
+  [surface_cache_capture.cpp](../modules/interior_surface_cache/surface_cache_capture.cpp),
+  [surface_cache_capture.h](../modules/interior_surface_cache/surface_cache_capture.h),
+  [surface_cache_changes.cpp](../modules/interior_surface_cache/surface_cache_changes.cpp),
+  [surface_cache_changes.h](../modules/interior_surface_cache/surface_cache_changes.h),
+  [surface_cache_lights.cpp](../modules/interior_surface_cache/surface_cache_lights.cpp),
+  [surface_cache_lights.h](../modules/interior_surface_cache/surface_cache_lights.h),
+  [surface_cache_tlas.cpp](../modules/interior_surface_cache/surface_cache_tlas.cpp),
+  [surface_cache_tlas.h](../modules/interior_surface_cache/surface_cache_tlas.h).
 
 - **События изменения сцены** —
   [renderer_scene_cull.cpp](../servers/rendering/renderer_scene_cull.cpp),

@@ -1,9 +1,18 @@
 // lestoroer#gi
 #pragma once
-#include "surface_cache_runtime.h"
 
+#include "surface_cache_capture.h"
+#include "surface_cache_changes.h"
+#include "surface_cache_lights.h"
+#include "surface_cache_runtime.h"
+#include "surface_cache_tlas.h"
+
+#include "core/os/mutex.h"
+#include "core/templates/hash_set.h"
 #include "scene/resources/mesh.h"
 #include "servers/rendering/rendering_server_types.h"
+
+#include <atomic>
 
 class SurfaceCacheWorldRD : public RefCounted {
 	GDCLASS(SurfaceCacheWorldRD, RefCounted);
@@ -23,7 +32,9 @@ class SurfaceCacheWorldRD : public RefCounted {
 		REPLACE,
 		MOVE_OR_POSE,
 		RECAPTURE };
-	struct Instance;
+	enum AddResult { ADD_OK,
+		ADD_SKIPPED,
+		ADD_FAILED };
 	struct Geometry {
 		String key;
 		int references = 0;
@@ -53,63 +64,57 @@ class SurfaceCacheWorldRD : public RefCounted {
 		int first_surface = 0, triangle_count = 0;
 		LocalVector<RID> vertices;
 		RID blas;
-		int tlas_index = -1;
-	};
-	struct Emitter {
-		RID instance;
-		int surface = 0;
-		Transform3D rect;
 	};
 	struct Counters {
 		int64_t captures = 0, geometry_updates = 0, blas_builds = 0, tlas_builds = 0, layouts = 0;
 		double frame_ms = 0, layouts_ms = 0, captures_ms = 0, tlas_ms = 0, gather_ms = 0;
 		double initialize_ms = 0, mesh_prepare_ms = 0, blas_ms = 0, capacity_ms = 0, geometry_ms = 0;
 		double mesh_read_ms = 0, mesh_layout_ms = 0, mesh_pack_ms = 0, capture_mesh_ms = 0, capture_allocate_ms = 0, capture_draw_ms = 0;
-	} counters;
+	};
+	struct Snapshot {
+		bool initialized = false;
+		int instance_count = 0;
+		int surface_extent = 0;
+		int64_t triangle_total = 0;
+		int64_t world_frames = 0;
+		int active_emitters = 0;
+		double cpu_submit_ms = 0.0;
+		uint64_t gpu_buffer_bytes = 0;
+		uint64_t capture_texture_bytes = 0;
+		uint64_t world_hash_bytes = 0;
+		double view_resource_ms = 0.0;
+		Counters counters;
+		uint32_t capacities[BUFFER_COUNT] = {};
+		RID buffers[BUFFER_COUNT];
+		RID tlas;
+		Ref<RefCounted> world_hash;
+		Ref<RefCounted> gather;
+	};
+
+	Counters counters;
 	RID scenario;
 	Ref<Resource> profile;
 	RD *device = nullptr;
 	HashMap<RID, Instance *> instances;
 	HashMap<String, Geometry *> geometries;
-	HashMap<RID, PackedByteArray> lights;
-	LocalVector<Emitter> emitters;
-	PackedByteArray emitter_records;
-	int active_emitters = 0;
+	HashSet<String> unsupported_geometries;
 	SurfaceCache::Ranges surface_ranges;
 	int64_t triangle_total = 0;
 	RID buffers[BUFFER_COUNT];
 	uint32_t capacities[BUFFER_COUNT] = {};
 	uint64_t buffer_memory_bytes = 0;
+	uint64_t world_hash_buffer_bytes = 0;
 	bool capacity_dirty = true;
 	Ref<RefCounted> world_hash, gather;
 	SurfaceCache::Kernel kernels[PASS_COUNT];
-	RID capture_textures[4];
-	RID capture_views[4];
-	RID capture_depth_color;
-	RID capture_depth;
-	RID capture_framebuffer;
-	Vector2i capture_size;
+	SurfaceCache::MaterialCapture material_capture;
+	SurfaceCache::ChangeTracker change_tracker;
+	SurfaceCache::LightStore light_store;
+	SurfaceCache::AccelerationWorld acceleration;
 	Vector2i capture_dimensions;
-	int64_t last_capture_frame = 0;
 	Array rooms;
-	bool rooms_dirty = false, lights_dirty = true, sun_changed = false, sky_changed = false;
-	TypedArray<PackedByteArray> light_changes;
-	struct Change {
-		AABB bounds;
-		double seconds = 0;
-	};
-	LocalVector<Pair<RID, AABB>> pending_changes;
-	HashMap<RID, AABB> awaiting_changes;
-	HashMap<RID, LocalVector<Change>> remembered_changes;
-	double change_seconds = 0, change_margin = 0;
-	int64_t changes_resolve_count = 0;
-	uint32_t change_nodes = 0, change_bytes = 0;
-	RID tlas, dummy;
-	int tlas_capacity = 0;
-	LocalVector<RD::AccelerationStructureInstance> tlas_instances;
-	LocalVector<Instance *> tlas_owners;
-	LocalVector<RID> tlas_added;
-	HashMap<RID, bool> tlas_updates;
+	bool rooms_dirty = false;
+	RID dummy;
 	HashMap<RID, RenderingServerTypes::SurfaceCacheChange> deferred_changes;
 	TypedArray<Dictionary> frame_moves;
 	Array opacity_states;
@@ -122,10 +127,16 @@ class SurfaceCacheWorldRD : public RefCounted {
 	int64_t prepared_triangles = 0;
 	double prepare_ms_per_triangle = 0.0003;
 	double cpu_submit_ms = 0;
+	double view_resource_ms = 0;
+	Mutex state_mutex;
 	String error;
-	static bool measure_gpu_time;
-	static double gpu_time_ms;
+	Snapshot snapshot;
+	static std::atomic<bool> measure_gpu_time;
+	static std::atomic<double> gpu_time_ms;
+
 	static void _bind_methods();
+	static bool resolve_tlas_instance(const void *p_ctx, RID p_source, SurfaceCache::AccelerationWorld::InstanceDesc &r_desc);
+	static bool resolve_emitter(const void *p_ctx, RID p_instance, int p_surface, Transform3D &r_transform, uint32_t &r_surface_index);
 	void render_frame();
 	void update_world();
 	String render_view(RenderData *p_data);
@@ -133,50 +144,43 @@ class SurfaceCacheWorldRD : public RefCounted {
 	int triangle_count(RID p_base) const;
 	ChangeKind change_kind(const RenderingServerTypes::SurfaceCacheChange &p_change) const;
 	bool initialize_gpu();
-	bool allocate_capture(const Vector2i &p_size);
-	void free_capture();
-	bool add_instance(const RenderingServerTypes::SurfaceCacheChange &p_change, const HashMap<RID, Vector<RenderingServerTypes::SurfaceData>> &p_sources);
+	AddResult add_instance(const RenderingServerTypes::SurfaceCacheChange &p_change, const HashMap<RID, Vector<RenderingServerTypes::SurfaceData>> &p_sources);
 	void remove_instance(RID p_source);
 	void release_geometry(Geometry *p_geometry);
 	LocalVector<RID> vertex_buffers(const TypedArray<PackedByteArray> &p_vertex_data);
 	LocalVector<RID> index_buffers(const TypedArray<PackedByteArray> &p_index_data, const Geometry &p_geometry);
 	LocalVector<RID> copy_vertex_buffers(const Geometry &p_geometry);
-	RID create_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build = true);
+	RID build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build = true);
 	bool ensure_capacity();
 	void required_sizes(uint32_t *r_sizes) const;
 	void fit_capacity();
 	void update_geometry(Instance &r_state);
 	void write_surfaces(Instance &r_state);
 	void capture_material(Instance &r_state);
-	void rebuild_tlas();
-	void write_tlas_instance(Instance &r_state);
-	void remove_tlas_instance(Instance &r_state);
-	PackedByteArray encode_light(const RenderingServerTypes::SurfaceCacheChange &p_light);
-	PackedByteArray encode_emitters(int &r_count) const;
-	void note_light_change(const PackedByteArray &p_previous, const PackedByteArray &p_current);
-	void note_dirty(RID p_source, const AABB &p_bounds);
 	bool write_changes();
 	void upload_lights();
 	void request_opacity();
 	void receive_opacity(const PackedByteArray &p_data, uint64_t p_serial, const Array &p_states);
+	void publish_snapshot();
+	bool has_error() const;
 	bool fail(const String &p_message);
 	void mark(const String &p_name, bool p_boundary = false);
 	void read_gpu_time();
 
 public:
-	static constexpr int CAPTURE_TEXEL_BYTES = 40;
-	static constexpr int MAX_EMITTERS = 64;
+	static constexpr int CAPTURE_TEXEL_BYTES = SurfaceCache::MaterialCapture::TEXEL_BYTES;
+	static constexpr int MAX_EMITTERS = SurfaceCache::LightStore::MAX_EMITTERS;
 	void attach(RID p_world, const Ref<Resource> &p_settings);
 	void update_profile(const Ref<Resource> &p_settings);
 	void set_rooms(const Array &p_rooms);
 	void set_emitters(const Array &p_emitters);
 	void dispose();
-	String get_error() const { return error; }
+	String get_error() const;
 	Dictionary get_metrics() const;
 	Dictionary get_operations() const;
 	Dictionary get_operation_ms() const;
 	Dictionary buffer_report() const;
 	Dictionary get_probe_resources() const;
-	static void set_measure_gpu_time(bool p_enabled) { measure_gpu_time = p_enabled; }
-	static double get_gpu_time_ms() { return gpu_time_ms; }
+	static void set_measure_gpu_time(bool p_enabled) { measure_gpu_time.store(p_enabled, std::memory_order_relaxed); }
+	static double get_gpu_time_ms() { return gpu_time_ms.load(std::memory_order_relaxed); }
 };
