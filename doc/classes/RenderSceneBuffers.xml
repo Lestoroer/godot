@@ -17,5 +17,11 @@
 				This method is called by the rendering server when the associated viewport's configuration is changed. It will discard the old buffers and recreate the internal buffers used.
 			</description>
 		</method>
+		<method name="get_render_camera" qualifiers="const">
+			<return type="RID" />
+			<description>
+				Returns the camera used to render the current viewport. Temporal effects can use it to identify a camera change.
+			</description>
+		</method>
 	</methods>
 </class>

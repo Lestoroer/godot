@@ -296,26 +296,42 @@ bool RendererSceneRenderRD::_has_compositor_effect(RSE::CompositorEffectCallback
 	return effects.size() > 0;
 }
 
-void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data) {
+// lestoroer#compositor-ao
+bool RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data, RID *r_ao_provider) {
 	RendererCompositorStorage *comp_storage = RendererCompositorStorage::get_singleton();
 
 	if (p_render_data->compositor.is_null()) {
-		return;
+		return false;
 	}
 
 	if (p_render_data->reflection_probe.is_valid()) {
-		return;
+		return false;
 	}
 
-	ERR_FAIL_COND(!comp_storage->is_compositor(p_render_data->compositor));
+	ERR_FAIL_COND_V(!comp_storage->is_compositor(p_render_data->compositor), false);
 
 	Vector<RID> re_rids = comp_storage->compositor_get_compositor_effects(p_render_data->compositor, p_callback_type, true);
 
+	bool complete = false;
 	for (RID rid : re_rids) {
 		Callable callback = comp_storage->compositor_effect_get_callback(rid);
 		Array arr = { p_callback_type, p_render_data };
-		callback.callv(arr);
+		if (p_callback_type == RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE && comp_storage->compositor_effect_get_flag(rid, RSE::COMPOSITOR_EFFECT_FLAG_PROVIDES_AMBIENT_OCCLUSION)) {
+			if (r_ao_provider) {
+				if (r_ao_provider->is_valid() && *r_ao_provider != rid) {
+					p_render_data->render_buffers->clear_context(SNAME("compositor_ao"));
+					p_render_data->render_buffers->clear_context(SNAME("compositor_ao_history"));
+				}
+				*r_ao_provider = rid;
+				r_ao_provider = nullptr;
+				const Variant result = callback.callv(arr);
+				complete = result.get_type() == Variant::BOOL && bool(result);
+			}
+		} else {
+			callback.callv(arr);
+		}
 	}
+	return complete;
 }
 
 void RendererSceneRenderRD::_render_buffers_ensure_screen_texture(const RenderDataRD *p_render_data) {

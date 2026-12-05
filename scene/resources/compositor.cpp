@@ -66,6 +66,11 @@ void CompositorEffect::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_needs_separate_specular"), &CompositorEffect::get_needs_separate_specular);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "needs_separate_specular"), "set_needs_separate_specular", "get_needs_separate_specular");
 
+	// lestoroer#compositor-ao
+	ClassDB::bind_method(D_METHOD("set_provides_ambient_occlusion", "enable"), &CompositorEffect::set_provides_ambient_occlusion);
+	ClassDB::bind_method(D_METHOD("get_provides_ambient_occlusion"), &CompositorEffect::get_provides_ambient_occlusion);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "provides_ambient_occlusion"), "set_provides_ambient_occlusion", "get_provides_ambient_occlusion");
+
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_PRE_OPAQUE)
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_OPAQUE)
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_SKY)
@@ -74,6 +79,7 @@ void CompositorEffect::_bind_methods() {
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_TEMPORAL) // Fork(Lestoroer)
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_MAX)
 
+	GDVIRTUAL_BIND(_render_ambient_occlusion, "render_data"); // lestoroer#compositor-ao
 	GDVIRTUAL_BIND(_render_callback, "effect_callback_type", "render_data");
 }
 
@@ -90,11 +96,27 @@ void CompositorEffect::_validate_property(PropertyInfo &p_property) const {
 		if (effect_callback_type != EFFECT_CALLBACK_TYPE_POST_SKY) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
+	} else if (p_property.name == "provides_ambient_occlusion") { // lestoroer#compositor-ao
+		if (effect_callback_type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE) {
+			p_property.usage = PROPERTY_USAGE_NONE;
+		}
 	}
 }
 
 void CompositorEffect::_call_render_callback(int p_effect_callback_type, const RenderData *p_render_data) {
 	GDVIRTUAL_CALL(_render_callback, p_effect_callback_type, p_render_data);
+}
+
+// lestoroer#compositor-ao
+bool CompositorEffect::_call_ambient_occlusion(int p_callback_type, const RenderData *p_render_data) {
+	bool complete = false;
+	return GDVIRTUAL_CALL(_render_ambient_occlusion, p_render_data, complete) && complete;
+}
+
+void CompositorEffect::_update_render_callback() {
+	const bool provider = provides_ambient_occlusion && effect_callback_type == EFFECT_CALLBACK_TYPE_PRE_OPAQUE;
+	Callable callback = provider ? callable_mp(this, &CompositorEffect::_call_ambient_occlusion) : callable_mp(this, &CompositorEffect::_call_render_callback);
+	RenderingServer::get_singleton()->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callback);
 }
 
 void CompositorEffect::set_enabled(bool p_enabled) {
@@ -117,7 +139,7 @@ void CompositorEffect::set_effect_callback_type(EffectCallbackType p_callback_ty
 	if (rid.is_valid()) {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		ERR_FAIL_NULL(rs);
-		rs->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callable_mp(this, &CompositorEffect::_call_render_callback));
+		_update_render_callback(); // lestoroer#compositor-ao
 	}
 }
 
@@ -190,11 +212,26 @@ bool CompositorEffect::get_needs_separate_specular() const {
 	return needs_separate_specular;
 }
 
+// lestoroer#compositor-ao
+void CompositorEffect::set_provides_ambient_occlusion(bool p_enabled) {
+	provides_ambient_occlusion = p_enabled;
+	if (rid.is_valid()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		ERR_FAIL_NULL(rs);
+		rs->compositor_effect_set_flag(rid, RSE::CompositorEffectFlags::COMPOSITOR_EFFECT_FLAG_PROVIDES_AMBIENT_OCCLUSION, provides_ambient_occlusion);
+		_update_render_callback();
+	}
+}
+
+bool CompositorEffect::get_provides_ambient_occlusion() const {
+	return provides_ambient_occlusion;
+}
+
 CompositorEffect::CompositorEffect() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs != nullptr) {
 		rid = rs->compositor_effect_create();
-		rs->compositor_effect_set_callback(rid, RSE::CompositorEffectCallbackType(effect_callback_type), callable_mp(this, &CompositorEffect::_call_render_callback));
+		_update_render_callback(); // lestoroer#compositor-ao
 	}
 }
 
@@ -226,12 +263,17 @@ Compositor::~Compositor() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs != nullptr && compositor.is_valid()) {
 		rs->free_rid(compositor);
+		// lestoroer#compositor-ao: callbacks from the previous frame may still be executing.
+		if (!effects.is_empty()) {
+			rs->call_on_render_thread(Callable::create(get_compositor_effects(), SNAME("clear")));
+		}
 	}
 }
 
 // Compositor effects
 void Compositor::set_compositor_effects(const TypedArray<CompositorEffect> &p_compositor_effects) {
 	Array effect_rids;
+	TypedArray<CompositorEffect> retired = get_compositor_effects(); // lestoroer#compositor-ao
 	effects.clear();
 
 	for (int i = 0; i < p_compositor_effects.size(); i++) {
@@ -248,7 +290,12 @@ void Compositor::set_compositor_effects(const TypedArray<CompositorEffect> &p_co
 		}
 	}
 
-	RenderingServer::get_singleton()->compositor_set_compositor_effects(compositor, effect_rids);
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->compositor_set_compositor_effects(compositor, effect_rids);
+	// lestoroer#compositor-ao: release the old resources after the server installs the new RID list.
+	if (!retired.is_empty()) {
+		rs->call_on_render_thread(Callable::create(retired, SNAME("clear")));
+	}
 }
 
 TypedArray<CompositorEffect> Compositor::get_compositor_effects() const {

@@ -76,5 +76,6 @@ void RenderSceneBuffersConfiguration::_bind_methods() {
 }
 
 void RenderSceneBuffers::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_render_camera"), &RenderSceneBuffers::get_render_camera); // lestoroer#compositor-ao
 	ClassDB::bind_method(D_METHOD("configure", "config"), &RenderSceneBuffers::configure);
 }

@@ -112,6 +112,9 @@ public:
 	public:
 		ClusterBuilderRD *cluster_builder = nullptr;
 
+		RID ambient_occlusion_provider; // lestoroer#compositor-ao
+		bool ambient_occlusion_valid = false; // lestoroer#compositor-ao
+
 		struct SSEffectsData {
 			Projection ssil_last_frame_projections[RendererSceneRender::MAX_RENDER_VIEWS];
 			Transform3D ssil_last_frame_transform;
