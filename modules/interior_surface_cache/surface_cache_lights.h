@@ -28,6 +28,7 @@ public:
 
 private:
 	HashMap<RID, PackedByteArray> lights;
+	HashMap<RID, PackedByteArray> flushed_directional;
 	LocalVector<Emitter> emitters;
 	HashSet<RID> emitter_instances;
 	PackedByteArray emitter_records;
@@ -38,7 +39,7 @@ private:
 	bool sky_changed = false;
 
 	PackedByteArray encode_light(const RenderingServerTypes::SurfaceCacheChange &p_light) const;
-	void note_light_change(const PackedByteArray &p_previous, const PackedByteArray &p_current);
+	void note_light_change(RID p_source, const PackedByteArray &p_previous, const PackedByteArray &p_current);
 
 public:
 	bool set_emitters(const Array &p_emitters);
