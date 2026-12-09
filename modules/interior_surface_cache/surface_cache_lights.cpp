@@ -27,8 +27,9 @@ bool LightStore::remove_light(RID p_source) {
 	if (!lights.has(p_source)) {
 		return false;
 	}
-	note_light_change(lights[p_source], PackedByteArray());
+	note_light_change(p_source, lights[p_source], PackedByteArray());
 	lights.erase(p_source);
+	flushed_directional.erase(p_source);
 	dirty = true;
 	return true;
 }
@@ -40,7 +41,7 @@ bool LightStore::upsert_light(RID p_source, const RenderingServerTypes::SurfaceC
 	}
 	PackedByteArray encoded = encode_light(p_change);
 	if (!lights.has(p_source) || lights[p_source] != encoded) {
-		note_light_change(lights.has(p_source) ? lights[p_source] : PackedByteArray(), encoded);
+		note_light_change(p_source, lights.has(p_source) ? lights[p_source] : PackedByteArray(), encoded);
 		lights.insert(p_source, encoded);
 		dirty = true;
 		return true;
@@ -67,16 +68,51 @@ PackedByteArray LightStore::encode_light(const RenderingServerTypes::SurfaceCach
 	return result;
 }
 
-void LightStore::note_light_change(const PackedByteArray &p_previous, const PackedByteArray &p_current) {
+static bool directional_needs_flush(const PackedByteArray &p_ref, const PackedByteArray &p_current) {
+	if (p_ref.size() != int(LightStore::LIGHT_BYTES) || p_current.size() != int(LightStore::LIGHT_BYTES)) {
+		return true;
+	}
+	float a[16], b[16];
+	memcpy(a, p_ref.ptr(), sizeof(a));
+	memcpy(b, p_current.ptr(), sizeof(b));
+	Vector3 dir_a(a[4], a[5], a[6]);
+	Vector3 dir_b(b[4], b[5], b[6]);
+	if (dir_a.dot(dir_b) < 0.99985f || Math::abs(a[15] - b[15]) > 0.02f) {
+		return true;
+	}
+	Vector3 rad_a(a[8] * a[11], a[9] * a[11], a[10] * a[11]);
+	Vector3 rad_b(b[8] * b[11], b[9] * b[11], b[10] * b[11]);
+	float len_a = rad_a.length();
+	float len_b = rad_b.length();
+	if ((len_a <= 1e-4f) != (len_b <= 1e-4f)) {
+		return true;
+	}
+	return (rad_b - rad_a).length() / MAX(MAX(len_a, len_b), 0.01f) > 0.15f;
+}
+
+void LightStore::note_light_change(RID p_source, const PackedByteArray &p_previous, const PackedByteArray &p_current) {
+	bool is_directional = false;
 	for (const PackedByteArray *data : { &p_previous, &p_current }) {
 		if (!data->is_empty()) {
 			float type;
 			memcpy(&type, data->ptr() + 12, 4);
 			if (int(type) == RSE::LIGHT_DIRECTIONAL) {
-				sun_changed = true;
-				return;
+				is_directional = true;
+				break;
 			}
 		}
+	}
+	if (is_directional) {
+		// Gentle continuous sun modulation (e.g. RoomLighting.swell_sun) updates the GPU light
+		// buffer without triggering a full-room GI history wipe every frame.
+		if (p_current.is_empty()) {
+			sun_changed = true;
+			flushed_directional.erase(p_source);
+		} else if (!flushed_directional.has(p_source) || directional_needs_flush(flushed_directional[p_source], p_current)) {
+			flushed_directional.insert(p_source, p_current);
+			sun_changed = true;
+		}
+		return;
 	}
 	if (p_previous.is_empty() && p_current.is_empty()) {
 		return;
