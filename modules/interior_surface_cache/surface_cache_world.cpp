@@ -395,7 +395,6 @@ void SurfaceCacheWorldRD::update_world() {
 			if (material_dirty && !deferred_adds.has(source)) {
 				if (state.deformed || frame == 0) {
 					state.capture_dirty = true;
-					change_tracker.note(source, state.bounds);
 					mark_dirty(&state);
 				} else {
 					deferred_recaptures.insert(source);
@@ -496,7 +495,6 @@ void SurfaceCacheWorldRD::update_world() {
 			deferred_recaptures.erase(source);
 			Instance *state = instances[source];
 			state->capture_dirty = true;
-			change_tracker.note(source, state->bounds);
 			mark_dirty(state);
 		}
 	}
@@ -846,7 +844,8 @@ bool SurfaceCacheWorldRD::ensure_capacity() {
 		}
 		device->buffer_clear(replacement, current, size - current);
 		if (i == WORLD_EVENTS && current == 0) {
-			device->buffer_update(replacement, 4, sizeof(EVENT_NEVER), &EVENT_NEVER);
+			const uint32_t never[3] = { EVENT_NEVER, EVENT_NEVER, EVENT_NEVER };
+			device->buffer_update(replacement, 4, sizeof(never), never);
 		}
 		buffers[i] = replacement;
 		capacities[i] = size;
