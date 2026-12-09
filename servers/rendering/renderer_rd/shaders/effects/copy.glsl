@@ -67,6 +67,22 @@ layout(rgba16f, set = 3, binding = 0) uniform restrict writeonly image2D dest_bu
 #ifdef MODE_GAUSSIAN_BLUR
 shared vec4 local_cache[256];
 shared vec4 temp_cache[128];
+#ifdef MODE_GLOW
+// lestoroer#fix: Extract thresholded and capped HDR bloom per sample BEFORE the 9x9 Gaussian blur
+// so small HDR emitters (LED diodes/strips) fade smoothly with distance instead of dropping off a
+// threshold cliff when diluted below glow_hdr_threshold by the 18x18 full-res blur footprint.
+vec4 extract_glow_sample(vec4 c) {
+	c = max(c, vec4(0.0));
+	c *= params.glow_strength;
+#ifdef GLOW_USE_AUTO_EXPOSURE
+	c /= texelFetch(source_auto_exposure, ivec2(0, 0), 0).r / params.glow_auto_exposure_scale;
+#endif
+	c *= params.glow_exposure;
+	float luminance = max(c.r, max(c.g, c.b));
+	float feedback = max(smoothstep(params.glow_hdr_threshold, params.glow_hdr_threshold + params.glow_hdr_scale, luminance), params.glow_bloom);
+	return min(c * feedback, vec4(params.glow_luminance_cap));
+}
+#endif
 #endif
 
 void main() {
@@ -106,12 +122,11 @@ void main() {
 
 #ifdef MODE_GLOW
 	if (bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
-		// Tonemap initial samples to reduce weight of fireflies: https://graphicrants.blogspot.com/2013/12/tone-mapping.html
-		vec3 tonemap_col = vec3(0.299, 0.587, 0.114) / max(params.glow_luminance_cap, 6.0);
-		local_cache[dest_index] /= 1.0 + dot(local_cache[dest_index].rgb, tonemap_col);
-		local_cache[dest_index + 1] /= 1.0 + dot(local_cache[dest_index + 1].rgb, tonemap_col);
-		local_cache[dest_index + 16] /= 1.0 + dot(local_cache[dest_index + 16].rgb, tonemap_col);
-		local_cache[dest_index + 16 + 1] /= 1.0 + dot(local_cache[dest_index + 16 + 1].rgb, tonemap_col);
+		// lestoroer#fix: Threshold and cap each initial sample before the 9x9 Gaussian blur.
+		local_cache[dest_index] = extract_glow_sample(local_cache[dest_index]);
+		local_cache[dest_index + 1] = extract_glow_sample(local_cache[dest_index + 1]);
+		local_cache[dest_index + 16] = extract_glow_sample(local_cache[dest_index + 16]);
+		local_cache[dest_index + 16 + 1] = extract_glow_sample(local_cache[dest_index + 16 + 1]);
 	}
 	const float kernel[5] = { 0.2024, 0.1790, 0.1240, 0.0672, 0.0285 };
 #else
@@ -180,24 +195,9 @@ void main() {
 #endif // MODE_GLOW
 
 #ifdef MODE_GLOW
-	if (bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
-		// Undo tonemap to restore range: https://graphicrants.blogspot.com/2013/12/tone-mapping.html
-		color /= 1.0 - dot(color.rgb, vec3(0.299, 0.587, 0.114) / max(params.glow_luminance_cap, 6.0));
-	}
-
-	color *= params.glow_strength;
-
-	if (bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
-#ifdef GLOW_USE_AUTO_EXPOSURE
-
-		color /= texelFetch(source_auto_exposure, ivec2(0, 0), 0).r / params.glow_auto_exposure_scale;
-#endif
-		color *= params.glow_exposure;
-
-		float luminance = max(color.r, max(color.g, color.b));
-		float feedback = max(smoothstep(params.glow_hdr_threshold, params.glow_hdr_threshold + params.glow_hdr_scale, luminance), params.glow_bloom);
-
-		color = min(color * feedback, vec4(params.glow_luminance_cap));
+	// lestoroer#fix: First pass already applied strength, exposure, threshold, and cap before blurring.
+	if (!bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
+		color *= params.glow_strength;
 	}
 #endif // MODE_GLOW
 	imageStore(dest_buffer, pos + params.target, color);

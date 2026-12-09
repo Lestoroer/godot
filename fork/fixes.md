@@ -30,3 +30,10 @@
 
 - **Разбор сжатой поверхности без нормалей возвращает позиции: массив заполнялся и терялся** —
   [rendering_server.cpp](../servers/rendering/rendering_server.cpp).
+
+- **TAA: исправлены обратная глубина и сдвиг `(-1, -1)` в `get_closest_pixel_velocity_3x3`, перепроекция по ближайшей глубине с точным 12-tap бикубиком через `texelFetch` после HDR-сжатия (убирает линейное HDR-раздутие и неоновое мерцание LED-лент при вращении и скролле), скруглённое отсечение 3×3/cross-5 в YCoCg, фазо-адаптивный blend на движущихся HDR-кромках, детектор открывшегося фона и анти-мерцание в покое** —
+  [taa_resolve.glsl](../servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl),
+  [taa.cpp](../servers/rendering/renderer_rd/effects/taa.cpp).
+
+- **Glow: порог `glow_hdr_threshold` и лимит `glow_luminance_cap` в первом проходе применяются до гауссова размытия `9×9`, чтобы мелкие HDR-диоды LED-лент затухали плавно по дистанции, а не обрывались при разбавлении ядром размытия** —
+  [copy.glsl](../servers/rendering/renderer_rd/shaders/effects/copy.glsl).

@@ -59,9 +59,10 @@ void TAA::resolve(RID p_frame, RID p_temp, RID p_depth, RID p_velocity, RID p_pr
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 
-	float base_variance = 1.1f;
-	float base_variance_min = 0.75f;
-	float base_variance_max = 1.00f;
+	// lestoroer#fix: High-knee compressed YCoCg variance clipping allows a wider static box without ghosting.
+	float base_variance = 1.75f;
+	float base_variance_min = 1.35f;
+	float base_variance_max = 1.75f;
 	float variance_scale = 1080.0f / p_resolution.height; // 1080p taken as baseline for calculation, as this is most commonly used resolution
 
 	TAAResolvePushConstant push_constant;
