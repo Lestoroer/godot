@@ -32,6 +32,88 @@ static Vector<uint8_t> _remap_vertices(const uint8_t *p_source, uint32_t p_verte
 	return result;
 }
 
+static uint32_t _pack_oct_normal(const Vector3 &p_n) {
+	const float len = p_n.length();
+	if (len <= 1e-6f) {
+		return 0u;
+	}
+	const Vector3 n = p_n / len;
+	const float l1 = Math::abs(n.x) + Math::abs(n.y) + Math::abs(n.z);
+	Vector2 o(n.x / l1, n.y / l1);
+	if (n.z < 0.0f) {
+		o = Vector2((1.0f - Math::abs(o.y)) * (o.x >= 0.0f ? 1.0f : -1.0f),
+				(1.0f - Math::abs(o.x)) * (o.y >= 0.0f ? 1.0f : -1.0f));
+	}
+	const int16_t ix = int16_t(CLAMP(Math::round(o.x * 32767.0f), -32767.0f, 32767.0f));
+	const int16_t iy = int16_t(CLAMP(Math::round(o.y * 32767.0f), -32767.0f, 32767.0f));
+	return uint32_t(uint16_t(ix)) | (uint32_t(uint16_t(iy)) << 16);
+}
+
+static Vector3 _decode_compressed_normal(const Vector3 &p_axis, float p_angle) {
+	const float angle = Math::abs(p_angle * 2.0f - 1.0f) * float(Math::PI);
+	return Basis(p_axis, angle).rows[2];
+}
+
+// Извлекает UV (float2) и нормаль (octahedral snorm16×2) поверхности для RT-отражений.
+static void _extract_surface_attrs(const RenderingServerTypes::SurfaceData &p_data, const uint32_t p_offsets[RSE::ARRAY_MAX],
+		uint32_t p_vertex_size, uint32_t p_normal_size, uint32_t p_attrib_size,
+		Vector<Vector2> &r_uvs, Vector<uint8_t> &r_packed_attrs, bool &r_has_uv, bool &r_has_normal) {
+	const uint32_t count = p_data.vertex_count;
+	r_has_uv = (p_data.format & RSE::ARRAY_FORMAT_TEX_UV) != 0 && p_attrib_size > 0 &&
+			size_t(p_data.attribute_data.size()) >= size_t(count) * p_attrib_size;
+	r_has_normal = (p_data.format & RSE::ARRAY_FORMAT_NORMAL) != 0 && p_normal_size > 0 &&
+			size_t(p_data.vertex_data.size()) >= size_t(count) * (p_vertex_size + p_normal_size);
+
+	r_uvs.resize_uninitialized(count);
+	r_packed_attrs.resize_uninitialized(size_t(count) * 12);
+	uint32_t *dst = reinterpret_cast<uint32_t *>(r_packed_attrs.ptrw());
+	Vector2 *uv_w = r_uvs.ptrw();
+
+	const uint8_t *vr = p_data.vertex_data.ptr();
+	const uint8_t *ar = p_data.attribute_data.ptr();
+	const bool compressed = (p_data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) != 0;
+	const bool has_uv_scale = !p_data.uv_scale.is_zero_approx();
+	const uint32_t uv_off = p_offsets[RSE::ARRAY_TEX_UV];
+	const uint32_t norm_off = p_offsets[RSE::ARRAY_NORMAL];
+
+	for (uint32_t i = 0; i < count; ++i) {
+		Vector2 uv(0.0f, 0.0f);
+		if (r_has_uv) {
+			if (compressed) {
+				const uint16_t *v = reinterpret_cast<const uint16_t *>(ar + size_t(i) * p_attrib_size + uv_off);
+				uv = Vector2(float(v[0]) / 65535.0f, float(v[1]) / 65535.0f);
+				if (has_uv_scale) {
+					uv = (uv - Vector2(0.5f, 0.5f)) * Vector2(p_data.uv_scale.x, p_data.uv_scale.y);
+				}
+			} else {
+				const float *v = reinterpret_cast<const float *>(ar + size_t(i) * p_attrib_size + uv_off);
+				uv = Vector2(v[0], v[1]);
+			}
+		}
+		uv_w[i] = uv;
+
+		uint32_t packed_n = 0u;
+		if (r_has_normal) {
+			const uint32_t enc = *reinterpret_cast<const uint32_t *>(vr + size_t(i) * p_normal_size + norm_off);
+			const Vector3 dec = Vector3::octahedron_decode(Vector2(float(enc & 0xFFFFu) / 65535.0f, float((enc >> 16) & 0xFFFFu) / 65535.0f));
+			if (compressed) {
+				const uint16_t *v = reinterpret_cast<const uint16_t *>(vr + size_t(i) * p_vertex_size);
+				const float angle = float(v[3]) / 65535.0f;
+				packed_n = _pack_oct_normal(_decode_compressed_normal(dec, angle));
+			} else {
+				packed_n = _pack_oct_normal(dec);
+			}
+		}
+
+		uint32_t ux, uy;
+		memcpy(&ux, &uv.x, 4);
+		memcpy(&uy, &uv.y, 4);
+		dst[i * 3 + 0] = ux;
+		dst[i * 3 + 1] = uy;
+		dst[i * 3 + 2] = packed_n;
+	}
+}
+
 // Позиции вершин поверхности тройками float — вход BLAS. Несжатые лежат в потоке вершин как есть, сжатые
 // (ARRAY_FLAG_COMPRESS_ATTRIBUTES) — долями рамки поверхности в 16 битах; разбор — тот же, что в RenderingServer.
 static Vector<uint8_t> _ray_vertices(const RenderingServerTypes::SurfaceData &p_data, uint32_t p_vertex_size) {
@@ -89,10 +171,18 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	LocalVector<RenderingServerTypes::SurfaceData> sources;
 	LocalVector<Vector<uint8_t>> positions;
 	LocalVector<Vector<uint8_t>> indices;
+	LocalVector<Vector<uint8_t>> vertex_attrs;
+	LocalVector<Vector<Vector2>> surface_uvs;
+	LocalVector<bool> surface_has_uv;
+	LocalVector<bool> surface_has_normal;
 	LocalVector<int> index_sizes;
 	sources.resize(surface_count);
 	positions.resize(surface_count);
 	indices.resize(surface_count);
+	vertex_attrs.resize(surface_count);
+	surface_uvs.resize(surface_count);
+	surface_has_uv.resize(surface_count);
+	surface_has_normal.resize(surface_count);
 	index_sizes.resize(surface_count);
 	for (int surface = 0; surface < surface_count; ++surface) {
 		sources[surface] = p_source ? (*p_source)[surface] : server->mesh_get_surface(mesh_rid, surface);
@@ -109,6 +199,8 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 			return Dictionary();
 		}
 		positions[surface] = _ray_vertices(data, vertex_size);
+		_extract_surface_attrs(data, offsets, vertex_size, normal_size, attribute_size,
+				surface_uvs[surface], vertex_attrs[surface], surface_has_uv[surface], surface_has_normal[surface]);
 		if (data.index_count > 0) {
 			indices[surface] = data.index_data;
 			index_sizes[surface] = data.index_data.size() / data.index_count;
@@ -139,7 +231,12 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	stage_start = OS::get_singleton()->get_ticks_usec();
 	Array vertex_data;
 	Array index_data;
+	Array attr_data;
+	Array tri_index_data;
 	Array result_surfaces;
+	Vector<uint8_t> sample_uv_bytes;
+	sample_uv_bytes.resize_uninitialized(size_t(surface_count) * SURFACE_CAPTURE_SAMPLES * sizeof(Vector2));
+	Vector2 *sample_uv_write = reinterpret_cast<Vector2 *>(sample_uv_bytes.ptrw());
 	// 256 взвешенных по площади выборок на поверхность: по одному неперекрывающемуся треугольнику на пиксель
 	// с заданными барицентрическими координатами ровно в центре пикселя.
 	LocalVector<Vector<int>> capture_remaps;
@@ -156,6 +253,7 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 			return Dictionary();
 		}
 		const Vector3 *position = reinterpret_cast<const Vector3 *>(positions[surface].ptr());
+		const Vector2 *uv_ptr = surface_uvs[surface].ptr();
 		const uint16_t *narrow = index_sizes[surface] == 2 ? reinterpret_cast<const uint16_t *>(indices[surface].ptr()) : nullptr;
 		const uint32_t *wide = reinterpret_cast<const uint32_t *>(indices[surface].ptr());
 		const int triangle_count = (indices[surface].size() / index_sizes[surface]) / 3;
@@ -163,16 +261,29 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 			WARN_PRINT_ONCE("Surface Cache: skipping mesh with zero triangles.");
 			return Dictionary();
 		}
+		Vector<uint8_t> wide_indices;
+		wide_indices.resize_uninitialized(size_t(triangle_count) * 3 * sizeof(uint32_t));
+		uint32_t *wide_w = reinterpret_cast<uint32_t *>(wide_indices.ptrw());
 		area_cdf.resize(triangle_count);
 		double total_area = 0.0;
+		double total_uv_area = 0.0;
 		for (int t = 0; t < triangle_count; t++) {
 			const int c0 = t * 3;
 			const int i0 = narrow ? int(narrow[c0]) : int(wide[c0]);
 			const int i1 = narrow ? int(narrow[c0 + 1]) : int(wide[c0 + 1]);
 			const int i2 = narrow ? int(narrow[c0 + 2]) : int(wide[c0 + 2]);
+			wide_w[c0 + 0] = uint32_t(i0);
+			wide_w[c0 + 1] = uint32_t(i1);
+			wide_w[c0 + 2] = uint32_t(i2);
 			total_area += 0.5 * double((position[i1] - position[i0]).cross(position[i2] - position[i0]).length());
+			if (surface_has_uv[surface]) {
+				const Vector2 du1 = uv_ptr[i1] - uv_ptr[i0];
+				const Vector2 du2 = uv_ptr[i2] - uv_ptr[i0];
+				total_uv_area += 0.5 * Math::abs(double(du1.x) * double(du2.y) - double(du1.y) * double(du2.x));
+			}
 			area_cdf[t] = total_area;
 		}
+		const float uv_density = (surface_has_uv[surface] && total_area > 1e-8) ? float(Math::sqrt(total_uv_area / total_area)) : 0.0f;
 		const Vector2i offset((surface % columns) * SURFACE_CAPTURE_SIZE, (surface / columns) * SURFACE_CAPTURE_SIZE);
 		capture_remaps[surface].resize(SURFACE_CAPTURE_SAMPLES * 3);
 		int *capture_remap = capture_remaps[surface].ptrw();
@@ -195,8 +306,10 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 				tri = int(int64_t(sample) * triangle_count / SURFACE_CAPTURE_SAMPLES);
 			}
 			const int corner = tri * 3;
+			int vi[3];
 			for (int c = 0; c < 3; c++) {
-				capture_remap[sample * 3 + c] = narrow ? int(narrow[corner + c]) : int(wide[corner + c]);
+				vi[c] = narrow ? int(narrow[corner + c]) : int(wide[corner + c]);
+				capture_remap[sample * 3 + c] = vi[c];
 			}
 			double u = Math::fposmod((double(sample) + 0.5) * 0.7548776662466927, 1.0);
 			double v = Math::fposmod((double(sample) + 0.5) * 0.5698402909980532, 1.0);
@@ -205,6 +318,9 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 				v = 1.0 - v;
 			}
 			const Vector2 shift(float(0.12 + 0.76 * u), float(0.12 + 0.76 * v));
+			const float w0 = 1.0f - shift.x - shift.y;
+			sample_uv_write[surface * SURFACE_CAPTURE_SAMPLES + sample] =
+					uv_ptr[vi[0]] * w0 + uv_ptr[vi[1]] * shift.x + uv_ptr[vi[2]] * shift.y;
 			const Vector2 center(float(offset.x + (sample % SURFACE_CAPTURE_SIZE)) + 0.5f, float(offset.y + (sample / SURFACE_CAPTURE_SIZE)) + 0.5f);
 			pixel_write[sample * 3 + 0] = center + (Vector2(0.0f, 0.0f) - shift) * HALF_SPAN;
 			pixel_write[sample * 3 + 1] = center + (Vector2(1.0f, 0.0f) - shift) * HALF_SPAN;
@@ -213,9 +329,14 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 		pixel_write += SURFACE_CAPTURE_SAMPLES * 3;
 		vertex_data.push_back(positions[surface]);
 		index_data.push_back(indices[surface]);
+		attr_data.push_back(vertex_attrs[surface]);
+		tri_index_data.push_back(wide_indices);
 		Dictionary result_surface;
 		result_surface["offset"] = offset;
 		result_surface["index_size"] = index_sizes[surface];
+		result_surface["has_uv"] = surface_has_uv[surface];
+		result_surface["has_normal"] = surface_has_normal[surface];
+		result_surface["uv_density"] = uv_density;
 		result_surfaces.push_back(result_surface);
 	}
 	operation_ms["mesh_pack"] = (OS::get_singleton()->get_ticks_usec() - stage_start) / 1000.0;
@@ -279,5 +400,8 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	result["mesh"] = capture_mesh;
 	result["vertex_data"] = vertex_data;
 	result["index_data"] = index_data;
+	result["attr_data"] = attr_data;
+	result["tri_index_data"] = tri_index_data;
+	result["sample_uvs"] = sample_uv_bytes;
 	return result;
 }

@@ -25,6 +25,7 @@ public:
 		uint32_t first_surface = 0;
 		Transform3D transform;
 		bool opaque = false;
+		uint8_t mask = 0xFF;
 	};
 
 	typedef bool (*InstanceResolver)(const void *p_ctx, RID p_source, InstanceDesc &r_desc);

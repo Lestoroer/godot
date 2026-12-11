@@ -24,6 +24,9 @@ class SurfaceCacheWorldRD : public RefCounted {
 		SURFACE_FLAGS,
 		CHANGES,
 		MOVED_GROUPS,
+		SURFACE_TEXTURES,
+		VERTEX_ATTRS,
+		TRI_INDICES,
 		BUFFER_COUNT };
 	enum Pass { POSE,
 		MATERIAL,
@@ -40,10 +43,19 @@ class SurfaceCacheWorldRD : public RefCounted {
 		struct Surface {
 			int triangles = 0;
 			int vertices = 0;
+			int attr_offset = -1;
+			int index_offset = -1;
+			bool has_uv = false;
+			bool has_normal = false;
+			float uv_density = 0.0f;
+			Vector<uint8_t> pending_attrs;
+			Vector<uint8_t> pending_tri_indices;
 		};
 		LocalVector<Surface> surfaces;
 		LocalVector<RID> vertices, indices;
+		RID sample_uv_buffer;
 		RID blas;
+		bool attrs_uploaded = false;
 	};
 	struct Instance {
 		uint64_t generation = 0;
@@ -54,9 +66,15 @@ class SurfaceCacheWorldRD : public RefCounted {
 		Transform3D transform;
 		PackedInt32Array sides;
 		PackedByteArray cpu_opaque;
+		Vector<RID> materials;
+		Vector2 print_scale = Vector2(1.0, 1.0);
+		Vector2 print_offset = Vector2(0.0, 0.0);
+		LocalVector<uint32_t> albedo_tex_slots;
+		LocalVector<uint32_t> emission_tex_slots;
 		bool deformed = false;
 		bool emissive = false;
-		bool surfaces_written = false, geometry_dirty = true, pose_dirty = true, capture_dirty = true;
+		uint8_t tlas_mask = 0x03;
+		bool surfaces_written = false, geometry_dirty = true, pose_dirty = true, capture_dirty = true, tex_dirty = true;
 		uint64_t capture_serial = 0, opacity_serial = 0;
 		PackedByteArray opaque;
 		int first_surface = 0, triangle_count = 0;
@@ -97,6 +115,22 @@ class SurfaceCacheWorldRD : public RefCounted {
 	HashMap<String, Geometry *> geometries;
 	HashSet<String> unsupported_geometries;
 	SurfaceCache::Ranges surface_ranges;
+	SurfaceCache::Ranges attr_ranges;
+	SurfaceCache::Ranges index_ranges;
+	struct TextureSlot {
+		RID rd_texture;
+		int ref_count = 0;
+	};
+	static constexpr uint32_t MAX_SURFACE_TEXTURES = 1024;
+	LocalVector<TextureSlot> texture_slots;
+	HashMap<RID, uint32_t> rd_tex_to_slot;
+	RID dummy_white_tex;
+	RID linear_repeat_sampler;
+	RID material_tex_set;
+	RID material_tex_set_buffer;
+	TypedArray<RID> mirror_tex_rids;
+	bool texture_table_dirty = true;
+	uint64_t mirror_tex_version = 0;
 	int64_t triangle_total = 0;
 	RID buffers[BUFFER_COUNT];
 	uint32_t capacities[BUFFER_COUNT] = {};
@@ -155,6 +189,12 @@ class SurfaceCacheWorldRD : public RefCounted {
 	void update_geometry(Instance &r_state);
 	void write_surfaces_batch(const LocalVector<Instance *> &p_dirty);
 	void clear_capture_flags_batch(const LocalVector<Instance *> &p_dirty);
+	void upload_pending_geometry_attrs();
+	uint32_t acquire_texture(RID p_tex_rid, bool p_srgb);
+	void release_texture(uint32_t p_slot);
+	void release_instance_textures(Instance &r_state);
+	void update_instance_textures(Instance &r_state);
+	bool ensure_texture_table_ready();
 	void capture_material(Instance &r_state);
 	bool write_changes();
 	bool write_moved_groups();

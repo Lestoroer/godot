@@ -76,11 +76,14 @@ struct Kernel {
 		shader = RID();
 		pipeline = RID();
 	}
-	void dispatch(RID p_set, const void *p_push, uint32_t p_bytes, const Vector3i &p_groups) const {
+	void dispatch(RID p_set, const void *p_push, uint32_t p_bytes, const Vector3i &p_groups, RID p_set1 = RID()) const {
 		RD *rd = RD::get_singleton();
 		RD::ComputeListID list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(list, pipeline);
 		rd->compute_list_bind_uniform_set(list, p_set, 0);
+		if (p_set1.is_valid()) {
+			rd->compute_list_bind_uniform_set(list, p_set1, 1);
+		}
 		if (p_bytes) {
 			rd->compute_list_set_push_constant(list, p_push, p_bytes);
 		}

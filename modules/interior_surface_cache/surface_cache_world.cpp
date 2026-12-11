@@ -9,6 +9,7 @@
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -19,9 +20,15 @@ using namespace SurfaceCache;
 std::atomic<bool> SurfaceCacheWorldRD::measure_gpu_time{ false };
 std::atomic<double> SurfaceCacheWorldRD::gpu_time_ms{ 0.0 };
 
-static const char *buffer_names[] = { "surfaces", "materials", "lights", "world_events", "surface_flags", "changes", "moved_groups" };
+static const char *buffer_names[] = { "surfaces", "materials", "lights", "world_events", "surface_flags", "changes", "moved_groups", "surface_textures", "vertex_attrs", "tri_indices" };
 static constexpr uint32_t WORLD_EVENTS_BYTES = 16, EVENT_NEVER = 0xFFFFFFFF;
 static constexpr uint32_t MATERIAL_BYTES = 64, SURFACE_BYTES = 16;
+static constexpr uint32_t SURFACE_TEXTURE_BYTES = 64, VERTEX_ATTR_BYTES = 12, TRI_INDEX_BYTES = 4;
+static constexpr uint32_t TEX_FLAG_CUTOUT = 1u << 0;
+static constexpr uint32_t TEX_FLAG_ALPHA_BLEND = 1u << 1;
+static constexpr uint32_t TEX_FLAG_HAS_ALBEDO = 1u << 2;
+static constexpr uint32_t TEX_FLAG_HAS_EMISSION = 1u << 3;
+static constexpr uint32_t TEX_FLAG_PAINT_MASK = 1u << 4;
 static constexpr uint32_t PAGE_BYTES = 2097152;
 // Детерминированные бюджеты по объёму геометрии (вместо плавающего wall-clock EMA).
 static constexpr int STARTUP_PREPARE_TRIANGLES = 1500000;
@@ -229,6 +236,42 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 	}
 	dummy = device->storage_buffer_create(64);
 	device->buffer_clear(dummy, 0, 64);
+	{
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.width = 1;
+		tf.height = 1;
+		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+		Vector<Vector<uint8_t>> init_data;
+		Vector<uint8_t> white_px;
+		white_px.resize(4);
+		white_px.fill(255);
+		init_data.push_back(white_px);
+		dummy_white_tex = device->texture_create(tf, RD::TextureView(), init_data);
+		if (!dummy_white_tex.is_valid()) {
+			return fail("Surface Cache cannot create dummy white texture");
+		}
+		RD::SamplerState ss;
+		ss.min_filter = RD::SAMPLER_FILTER_LINEAR;
+		ss.mag_filter = RD::SAMPLER_FILTER_LINEAR;
+		ss.mip_filter = RD::SAMPLER_FILTER_LINEAR;
+		ss.repeat_u = RD::SAMPLER_REPEAT_MODE_REPEAT;
+		ss.repeat_v = RD::SAMPLER_REPEAT_MODE_REPEAT;
+		ss.repeat_w = RD::SAMPLER_REPEAT_MODE_REPEAT;
+		ss.use_anisotropy = true;
+		ss.anisotropy_max = 4.0f;
+		linear_repeat_sampler = device->sampler_create(ss);
+		if (!linear_repeat_sampler.is_valid()) {
+			return fail("Surface Cache cannot create texture sampler");
+		}
+		texture_slots.resize(MAX_SURFACE_TEXTURES);
+		for (uint32_t i = 0; i < MAX_SURFACE_TEXTURES; ++i) {
+			texture_slots[i].rd_texture = dummy_white_tex;
+			texture_slots[i].ref_count = (i == 0) ? 1 : 0;
+		}
+		texture_table_dirty = true;
+	}
 	initialized = true;
 	publish_snapshot();
 	return true;
@@ -316,12 +359,18 @@ void SurfaceCacheWorldRD::update_world() {
 				if (change.surface_sides.is_empty()) {
 					change.surface_sides = state.sides;
 					change.surface_opaque = state.cpu_opaque;
+					change.surface_materials = state.materials;
+					change.print_scale = state.print_scale;
+					change.print_offset = state.print_offset;
 				}
 				if (RenderingServerTypes::SurfaceCacheChange *prev = deferred_adds.getptr(source)) {
 					change.changes |= prev->changes;
 					if (change.surface_sides.is_empty()) {
 						change.surface_sides = prev->surface_sides;
 						change.surface_opaque = prev->surface_opaque;
+						change.surface_materials = prev->surface_materials;
+						change.print_scale = prev->print_scale;
+						change.print_offset = prev->print_offset;
 					}
 					*prev = change;
 				} else {
@@ -338,6 +387,9 @@ void SurfaceCacheWorldRD::update_world() {
 				if (!change.surface_sides.is_empty()) {
 					pending_replace->surface_sides = change.surface_sides;
 					pending_replace->surface_opaque = change.surface_opaque;
+					pending_replace->surface_materials = change.surface_materials;
+					pending_replace->print_scale = change.print_scale;
+					pending_replace->print_offset = change.print_offset;
 				}
 			}
 
@@ -391,8 +443,20 @@ void SurfaceCacheWorldRD::update_world() {
 				}
 			}
 
+			if (state.tlas_mask != change.tlas_mask) {
+				state.tlas_mask = change.tlas_mask;
+				acceleration.queue_update(source);
+				geometry_changed = true;
+			}
+			if (!change.surface_materials.is_empty() && change.surface_materials.size() == int(state.shared->surfaces.size())) {
+				state.materials = change.surface_materials;
+				state.print_scale = change.print_scale;
+				state.print_offset = change.print_offset;
+				state.tex_dirty = true;
+			}
 			const bool material_dirty = (bits & RenderingServerTypes::SURFACE_CACHE_DIRTY_MATERIAL) != 0 || state.capture_serial == 0 || state.capture_dirty;
 			if (material_dirty && !deferred_adds.has(source)) {
+				state.tex_dirty = true;
 				if (state.deformed || frame == 0) {
 					state.capture_dirty = true;
 					mark_dirty(&state);
@@ -406,6 +470,9 @@ void SurfaceCacheWorldRD::update_world() {
 				if (change.surface_sides.is_empty()) {
 					change.surface_sides = prev->surface_sides;
 					change.surface_opaque = prev->surface_opaque;
+					change.surface_materials = prev->surface_materials;
+					change.print_scale = prev->print_scale;
+					change.print_offset = prev->print_offset;
 				}
 				*prev = change;
 			} else {
@@ -544,11 +611,20 @@ void SurfaceCacheWorldRD::update_world() {
 	if (!ensure_capacity()) {
 		return;
 	}
+	upload_pending_geometry_attrs();
 	const uint32_t world_milliseconds = uint32_t(uint64_t(world_seconds * 1000.0));
 	device->buffer_update(buffers[WORLD_EVENTS], 0, sizeof(world_milliseconds), &world_milliseconds);
 	mark("SurfaceCache update begin", true);
 	write_surfaces_batch(dirty);
 	clear_capture_flags_batch(dirty);
+	for (Instance *state : dirty) {
+		if (state->tex_dirty || state->capture_dirty) {
+			update_instance_textures(*state);
+		}
+	}
+	if (!ensure_texture_table_ready()) {
+		return;
+	}
 	for (Instance *state : dirty) {
 		if (state->geometry_dirty) {
 			update_geometry(*state);
@@ -637,7 +713,14 @@ String SurfaceCacheWorldRD::render_view(RenderData *data) {
 		taa_jitter = scene_data->taa_jitter;
 	}
 	String gather_error;
-	Variant texture = call_script(gather.ptr(), SNAME("render"), gather_error, data, profile, scene, acceleration.get_tlas(), buffers[WORLD_EVENTS], buffers[CHANGES], buffers[MOVED_GROUPS], frame_moved_counts, light_store.total_count(), light_store.emitter_count(), RSG::rasterizer->get_frame_delta_time(), taa_jitter, world_starting);
+	Dictionary mirror_resources;
+	mirror_resources["surface_textures"] = buffers[SURFACE_TEXTURES];
+	mirror_resources["vertex_attrs"] = buffers[VERTEX_ATTRS];
+	mirror_resources["tri_indices"] = buffers[TRI_INDICES];
+	mirror_resources["sampler"] = linear_repeat_sampler;
+	mirror_resources["textures"] = mirror_tex_rids;
+	mirror_resources["version"] = int64_t(mirror_tex_version);
+	Variant texture = call_script(gather.ptr(), SNAME("render"), gather_error, data, profile, scene, acceleration.get_tlas(), buffers[WORLD_EVENTS], buffers[CHANGES], buffers[MOVED_GROUPS], frame_moved_counts, light_store.total_count(), light_store.emitter_count(), RSG::rasterizer->get_frame_delta_time(), taa_jitter, world_starting, mirror_resources);
 	counters.gather_ms += milliseconds(start);
 	view_resource_ms = double(gather->get("resource_ms"));
 	{
@@ -731,15 +814,43 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 		geometry->columns = geometry->size.x / geometry->square;
 		TypedArray<PackedByteArray> vertex_data = prepared["vertex_data"];
 		TypedArray<PackedByteArray> index_data = prepared["index_data"];
+		TypedArray<PackedByteArray> attr_data = prepared["attr_data"];
+		TypedArray<PackedByteArray> tri_index_data = prepared["tri_index_data"];
+		PackedByteArray sample_uvs = prepared["sample_uvs"];
 		Array layout_surfaces = layout["surfaces"];
 		for (int i = 0; i < vertex_data.size(); ++i) {
-			const int index_size = Dictionary(layout_surfaces[i])["index_size"];
-			geometry->surfaces.push_back({ int(PackedByteArray(index_data[i]).size() / (3 * index_size)), int(PackedByteArray(vertex_data[i]).size() / 12) });
+			const Dictionary surf_info = layout_surfaces[i];
+			const int index_size = surf_info["index_size"];
+			const int tri_count = int(PackedByteArray(index_data[i]).size() / (3 * index_size));
+			const int vert_count = int(PackedByteArray(vertex_data[i]).size() / 12);
+			Geometry::Surface gs;
+			gs.triangles = tri_count;
+			gs.vertices = vert_count;
+			gs.has_uv = bool(surf_info["has_uv"]);
+			gs.has_normal = bool(surf_info["has_normal"]);
+			gs.uv_density = float(surf_info["uv_density"]);
+			gs.attr_offset = attr_ranges.allocate(MAX(1, vert_count));
+			gs.index_offset = index_ranges.allocate(MAX(3, tri_count * 3));
+			gs.pending_attrs = attr_data[i];
+			gs.pending_tri_indices = tri_index_data[i];
+			geometry->surfaces.push_back(gs);
 		}
+		geometry->sample_uv_buffer = device->storage_buffer_create(MAX(16, int(sample_uvs.size())), sample_uvs);
 		geometry->vertices = vertex_buffers(vertex_data);
 		geometry->indices = index_buffers(index_data, *geometry);
 		geometry->blas = build_blas(geometry->vertices, *geometry);
 		if (!geometry->blas.is_valid()) {
+			for (const Geometry::Surface &gs : geometry->surfaces) {
+				if (gs.attr_offset >= 0) {
+					attr_ranges.release(gs.attr_offset, MAX(1, gs.vertices));
+				}
+				if (gs.index_offset >= 0) {
+					index_ranges.release(gs.index_offset, MAX(3, gs.triangles * 3));
+				}
+			}
+			if (geometry->sample_uv_buffer.is_valid()) {
+				device->free_rid(geometry->sample_uv_buffer);
+			}
 			for (RID rid : geometry->vertices) {
 				device->free_rid(rid);
 			}
@@ -758,6 +869,11 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 	state->generation = ++next_generation;
 	state->mesh_revision = change.mesh_revision;
 	state->sides = change.surface_sides;
+	state->materials = change.surface_materials;
+	state->print_scale = change.print_scale;
+	state->print_offset = change.print_offset;
+	state->tlas_mask = change.tlas_mask;
+	state->tex_dirty = true;
 	if (change.surface_opaque.size() == int(geometry.surfaces.size())) {
 		// Проставляем FORCE_OPAQUE_BIT сразу на старте для явно непрозрачных материалов, без ожидания async readback.
 		state->cpu_opaque = change.surface_opaque;
@@ -791,7 +907,7 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 	state->chart = RenderingServer::get_singleton()->instance_create();
 	RenderingServer::get_singleton()->instance_set_base(state->chart, geometry.mesh->get_rid());
 	PackedInt32Array marker;
-	marker.push_back(1);
+	marker.push_back(change.tlas_mask == 0x01u ? 2 : 1);
 	RenderingServer::get_singleton()->instance_set_surface_cache_ids(state->source, marker);
 	acceleration.queue_add(state->source);
 	change_tracker.note(state->source, state->bounds);
@@ -849,6 +965,9 @@ bool SurfaceCacheWorldRD::ensure_capacity() {
 		}
 		buffers[i] = replacement;
 		capacities[i] = size;
+		if (i >= SURFACE_TEXTURES) {
+			++mirror_tex_version;
+		}
 	}
 	world_hash_buffer_bytes = uint64_t(MAX(int64_t(world_hash->call("buffer_bytes")), int64_t(0)));
 	buffer_memory_bytes = world_hash_buffer_bytes;
@@ -861,6 +980,8 @@ bool SurfaceCacheWorldRD::ensure_capacity() {
 
 void SurfaceCacheWorldRD::required_sizes(uint32_t *r_sizes) const {
 	const uint32_t surfaces = Math::nearest_power_of_2_templated(MAX(1u, uint32_t(surface_ranges.extent)));
+	const uint32_t attrs = Math::nearest_power_of_2_templated(MAX(1u, uint32_t(attr_ranges.extent)));
+	const uint32_t tri_idx = Math::nearest_power_of_2_templated(MAX(3u, uint32_t(index_ranges.extent)));
 	const uint32_t sizes[BUFFER_COUNT] = {
 		surfaces * SURFACE_BYTES,
 		surfaces * MATERIAL_BYTES,
@@ -868,7 +989,10 @@ void SurfaceCacheWorldRD::required_sizes(uint32_t *r_sizes) const {
 		WORLD_EVENTS_BYTES,
 		MAX(16u, surfaces * 4),
 		change_tracker.required_bytes(),
-		moved_builder.required_bytes()
+		moved_builder.required_bytes(),
+		surfaces * SURFACE_TEXTURE_BYTES,
+		attrs * VERTEX_ATTR_BYTES,
+		tri_idx * TRI_INDEX_BYTES
 	};
 	memcpy(r_sizes, sizes, sizeof(sizes));
 }
@@ -923,10 +1047,14 @@ void SurfaceCacheWorldRD::write_surfaces_batch(const LocalVector<Instance *> &p_
 			Instance *state = pending[idx];
 			const uint32_t count = state->shared->surfaces.size();
 			for (uint32_t s = 0; s < count; ++s) {
+				const Geometry::Surface &gs = state->shared->surfaces[s];
+				const uint32_t attr_off = gs.attr_offset >= 0 ? uint32_t(gs.attr_offset) : 0xFFFFFFFFu;
+				const uint32_t idx_off = gs.index_offset >= 0 ? uint32_t(gs.index_offset) : 0xFFFFFFFFu;
+				const uint32_t gflags = (gs.has_uv ? 1u : 0u) | (gs.has_normal ? 2u : 0u);
 				batch.push_back(state->sides[s]);
-				batch.push_back(0);
-				batch.push_back(0);
-				batch.push_back(0);
+				batch.push_back(int32_t(attr_off));
+				batch.push_back(int32_t(idx_off));
+				batch.push_back(int32_t(gflags));
 			}
 			span_end += int(count);
 			state->surfaces_written = true;
@@ -968,6 +1096,245 @@ void SurfaceCacheWorldRD::clear_capture_flags_batch(const LocalVector<Instance *
 	device->buffer_clear(buffers[SURFACE_FLAGS], uint32_t(cur_start) * 4u, uint32_t(cur_end - cur_start) * 4u);
 }
 
+void SurfaceCacheWorldRD::upload_pending_geometry_attrs() {
+	for (KeyValue<String, Geometry *> &entry : geometries) {
+		Geometry *geo = entry.value;
+		if (geo->attrs_uploaded) {
+			continue;
+		}
+		for (Geometry::Surface &gs : geo->surfaces) {
+			if (!gs.pending_attrs.is_empty() && gs.attr_offset >= 0) {
+				device->buffer_update(buffers[VERTEX_ATTRS], uint32_t(gs.attr_offset) * VERTEX_ATTR_BYTES, uint32_t(gs.pending_attrs.size()), gs.pending_attrs.ptr());
+				gs.pending_attrs.clear();
+			}
+			if (!gs.pending_tri_indices.is_empty() && gs.index_offset >= 0) {
+				device->buffer_update(buffers[TRI_INDICES], uint32_t(gs.index_offset) * TRI_INDEX_BYTES, uint32_t(gs.pending_tri_indices.size()), gs.pending_tri_indices.ptr());
+				gs.pending_tri_indices.clear();
+			}
+		}
+		geo->attrs_uploaded = true;
+	}
+}
+
+uint32_t SurfaceCacheWorldRD::acquire_texture(RID p_tex_rid, bool p_srgb) {
+	if (!p_tex_rid.is_valid()) {
+		return 0u;
+	}
+	RendererRD::TextureStorage *ts = RendererRD::TextureStorage::get_singleton();
+	if (!ts) {
+		return 0u;
+	}
+	RID rd_tex = ts->texture_get_rd_texture(p_tex_rid, p_srgb);
+	if (!rd_tex.is_valid() || !device->texture_is_valid(rd_tex)) {
+		return 0u;
+	}
+	const RD::TextureFormat fmt = device->texture_get_format(rd_tex);
+	if (fmt.texture_type != RD::TEXTURE_TYPE_2D || (fmt.usage_bits & RD::TEXTURE_USAGE_SAMPLING_BIT) == 0) {
+		return 0u;
+	}
+	if (uint32_t *existing = rd_tex_to_slot.getptr(rd_tex)) {
+		texture_slots[*existing].ref_count++;
+		return *existing;
+	}
+	for (uint32_t i = 1; i < MAX_SURFACE_TEXTURES; ++i) {
+		if (texture_slots[i].ref_count == 0) {
+			texture_slots[i].rd_texture = rd_tex;
+			texture_slots[i].ref_count = 1;
+			rd_tex_to_slot.insert(rd_tex, i);
+			texture_table_dirty = true;
+			return i;
+		}
+	}
+	return 0u;
+}
+
+void SurfaceCacheWorldRD::release_texture(uint32_t p_slot) {
+	if (p_slot == 0u || p_slot >= MAX_SURFACE_TEXTURES) {
+		return;
+	}
+	TextureSlot &slot = texture_slots[p_slot];
+	if (slot.ref_count <= 0) {
+		return;
+	}
+	if (--slot.ref_count == 0) {
+		rd_tex_to_slot.erase(slot.rd_texture);
+		slot.rd_texture = dummy_white_tex;
+		texture_table_dirty = true;
+	}
+}
+
+void SurfaceCacheWorldRD::release_instance_textures(Instance &r_state) {
+	for (uint32_t slot : r_state.albedo_tex_slots) {
+		release_texture(slot);
+	}
+	for (uint32_t slot : r_state.emission_tex_slots) {
+		release_texture(slot);
+	}
+	r_state.albedo_tex_slots.clear();
+	r_state.emission_tex_slots.clear();
+}
+
+void SurfaceCacheWorldRD::update_instance_textures(Instance &r_state) {
+	release_instance_textures(r_state);
+	const Geometry &geo = *r_state.shared;
+	const uint32_t count = geo.surfaces.size();
+	r_state.albedo_tex_slots.resize(count);
+	r_state.emission_tex_slots.resize(count);
+
+	struct SurfaceTexUpload {
+		uint32_t albedo_tex = 0;
+		uint32_t emission_tex = 0;
+		uint32_t flags = 0;
+		uint32_t alpha_thresh_bits = 0;
+		float uv_scale_x = 1.0f, uv_scale_y = 1.0f, uv_off_x = 0.0f, uv_off_y = 0.0f;
+		float alb_inv_r = 0.0f, alb_inv_g = 0.0f, alb_inv_b = 0.0f, detail_strength = 0.0f;
+		float em_inv_r = 0.0f, em_inv_g = 0.0f, em_inv_b = 0.0f, uv_density = 0.0f;
+	};
+	static_assert(sizeof(SurfaceTexUpload) == SURFACE_TEXTURE_BYTES, "SurfaceTexUpload size mismatch");
+
+	LocalVector<SurfaceTexUpload> uploads;
+	uploads.resize(count);
+	RendererMaterialStorage *ms = RSG::material_storage;
+
+	for (uint32_t s = 0; s < count; ++s) {
+		SurfaceTexUpload u;
+		const Geometry::Surface &gs = geo.surfaces[s];
+		u.uv_density = gs.uv_density;
+		float alpha_thresh = 0.5f;
+		RID mat = (int(s) < r_state.materials.size()) ? r_state.materials[s] : RID();
+		uint32_t a_slot = 0u;
+		uint32_t e_slot = 0u;
+
+		if (mat.is_valid() && ms) {
+			Variant use_accent = ms->material_get_param(mat, SNAME("use_accent"));
+			const bool is_accent = (use_accent.get_type() == Variant::BOOL && bool(use_accent));
+			Variant use_style_paint = ms->material_get_param(mat, SNAME("use_style_paint"));
+			const bool is_style_paint = (use_style_paint.get_type() == Variant::BOOL && bool(use_style_paint));
+
+			Variant use_alb = ms->material_get_param(mat, SNAME("use_albedo_texture"));
+			const bool allow_alb = !is_accent && !is_style_paint && (use_alb.get_type() != Variant::BOOL || bool(use_alb));
+			if (allow_alb && gs.has_uv) {
+				Variant alb_v = ms->material_get_param(mat, SNAME("albedo_texture"));
+				if (alb_v.get_type() != Variant::RID) {
+					alb_v = ms->material_get_param(mat, SNAME("texture_albedo"));
+				}
+				if (alb_v.get_type() == Variant::RID) {
+					a_slot = acquire_texture(RID(alb_v), true);
+					if (a_slot > 0u) {
+						u.flags |= TEX_FLAG_HAS_ALBEDO;
+					}
+				}
+			}
+
+			Variant use_em = ms->material_get_param(mat, SNAME("use_emission_texture"));
+			const bool allow_em = (use_em.get_type() != Variant::BOOL || bool(use_em));
+			if (allow_em && gs.has_uv) {
+				Variant em_v = ms->material_get_param(mat, SNAME("emission_texture"));
+				if (em_v.get_type() != Variant::RID) {
+					em_v = ms->material_get_param(mat, SNAME("texture_emission"));
+				}
+				if (em_v.get_type() == Variant::RID) {
+					e_slot = acquire_texture(RID(em_v), true);
+					if (e_slot > 0u) {
+						u.flags |= TEX_FLAG_HAS_EMISSION;
+					}
+				}
+			}
+			// Для покрасочных обоев (paint_paper) привязываем paint_color_map в свободный слот e_slot,
+			// чтобы при заливке стены краской узор обоев в зеркале плавно скрывался под краской.
+			if (a_slot > 0u && e_slot == 0u) {
+				Variant paint_en = ms->material_get_param(mat, SNAME("paint_enabled"));
+				if (paint_en.get_type() == Variant::BOOL && bool(paint_en)) {
+					Variant pcm = ms->material_get_param(mat, SNAME("paint_color_map"));
+					if (pcm.get_type() == Variant::RID) {
+						e_slot = acquire_texture(RID(pcm), false);
+						if (e_slot > 0u) {
+							u.flags |= TEX_FLAG_PAINT_MASK;
+						}
+					}
+				}
+			}
+
+			Vector2 uv_scale(1.0f, 1.0f);
+			Vector2 uv_offset(0.0f, 0.0f);
+			Variant us = ms->material_get_param(mat, SNAME("uv_scale"));
+			if (us.get_type() == Variant::VECTOR2) {
+				uv_scale = us;
+			}
+			Variant uo = ms->material_get_param(mat, SNAME("uv_offset"));
+			if (uo.get_type() == Variant::VECTOR2) {
+				uv_offset = uo;
+			}
+			uv_scale *= r_state.print_scale;
+			uv_offset = uv_offset * r_state.print_scale + r_state.print_offset;
+			u.uv_scale_x = uv_scale.x;
+			u.uv_scale_y = uv_scale.y;
+			u.uv_off_x = uv_offset.x;
+			u.uv_off_y = uv_offset.y;
+			u.uv_density = gs.uv_density * Math::sqrt(Math::abs(uv_scale.x * uv_scale.y));
+
+			Variant ast = ms->material_get_param(mat, SNAME("alpha_scissor_threshold"));
+			if (ast.get_type() == Variant::FLOAT) {
+				alpha_thresh = float(ast);
+				u.flags |= TEX_FLAG_CUTOUT;
+			}
+		}
+
+		memcpy(&u.alpha_thresh_bits, &alpha_thresh, 4);
+		u.albedo_tex = a_slot;
+		u.emission_tex = e_slot;
+		r_state.albedo_tex_slots[s] = a_slot;
+		r_state.emission_tex_slots[s] = e_slot;
+		uploads[s] = u;
+	}
+
+	device->buffer_update(buffers[SURFACE_TEXTURES], uint32_t(r_state.first_surface) * SURFACE_TEXTURE_BYTES, uint32_t(count) * SURFACE_TEXTURE_BYTES, uploads.ptr());
+	r_state.tex_dirty = false;
+}
+
+bool SurfaceCacheWorldRD::ensure_texture_table_ready() {
+	bool invalid_found = false;
+	for (uint32_t i = 1; i < MAX_SURFACE_TEXTURES; ++i) {
+		TextureSlot &slot = texture_slots[i];
+		if (slot.ref_count > 0 && !device->texture_is_valid(slot.rd_texture)) {
+			rd_tex_to_slot.erase(slot.rd_texture);
+			slot.rd_texture = dummy_white_tex;
+			invalid_found = true;
+		}
+	}
+	if (!texture_table_dirty && !invalid_found && material_tex_set.is_valid() && material_tex_set_buffer == buffers[SURFACE_TEXTURES] && device->uniform_set_is_valid(material_tex_set)) {
+		return true;
+	}
+	if (material_tex_set.is_valid() && device->uniform_set_is_valid(material_tex_set)) {
+		device->free_rid(material_tex_set);
+	}
+	material_tex_set = RID();
+
+	mirror_tex_rids.resize(MAX_SURFACE_TEXTURES);
+	RD::Uniform u_buf = uniform(0, RD::UNIFORM_TYPE_STORAGE_BUFFER, buffers[SURFACE_TEXTURES]);
+	RD::Uniform u_samp = uniform(1, RD::UNIFORM_TYPE_SAMPLER, linear_repeat_sampler);
+	RD::Uniform u_tex;
+	u_tex.binding = 2;
+	u_tex.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+	for (uint32_t i = 0; i < MAX_SURFACE_TEXTURES; ++i) {
+		RID tid = texture_slots[i].rd_texture.is_valid() ? texture_slots[i].rd_texture : dummy_white_tex;
+		u_tex.append_id(tid);
+		mirror_tex_rids[i] = tid;
+	}
+	Vector<RD::Uniform> set1;
+	set1.push_back(u_buf);
+	set1.push_back(u_samp);
+	set1.push_back(u_tex);
+	material_tex_set = device->uniform_set_create(set1, kernels[MATERIAL].shader, 1);
+	if (!material_tex_set.is_valid()) {
+		return fail("Surface Cache cannot create material texture descriptor set");
+	}
+	material_tex_set_buffer = buffers[SURFACE_TEXTURES];
+	texture_table_dirty = false;
+	++mirror_tex_version;
+	return true;
+}
+
 void SurfaceCacheWorldRD::capture_material(Instance &state) {
 	++counters.captures;
 	uint64_t start = OS::get_singleton()->get_ticks_usec();
@@ -978,6 +1345,7 @@ void SurfaceCacheWorldRD::capture_material(Instance &state) {
 	Geometry &geometry = *state.shared;
 	const int surface_count = int(geometry.surfaces.size());
 	material_capture.run(device, kernels[MATERIAL], state.source, state.chart, buffers[MATERIALS], buffers[WORLD_EVENTS], buffers[SURFACE_FLAGS],
+			geometry.sample_uv_buffer, material_tex_set,
 			state.first_surface, surface_count, geometry.columns, geometry.square, geometry.size, frame, counters.capture_draw_ms, false);
 	state.capture_dirty = false;
 	state.capture_serial = ++capture_serial;
@@ -1004,6 +1372,7 @@ bool SurfaceCacheWorldRD::resolve_tlas_instance(const void *p_ctx, RID p_source,
 		opaque &= state.opaque[i] != 0;
 	}
 	r_desc.opaque = opaque;
+	r_desc.mask = state.tlas_mask;
 	return true;
 }
 
@@ -1124,6 +1493,7 @@ void SurfaceCacheWorldRD::upload_lights() {
 void SurfaceCacheWorldRD::remove_instance(RID source) {
 	Instance *state = instances[source];
 	const int surface_count = int(state->shared->surfaces.size());
+	release_instance_textures(*state);
 	acceleration.remove(source);
 	change_tracker.note(source, state->bounds);
 	if (!disposed && device) {
@@ -1135,6 +1505,11 @@ void SurfaceCacheWorldRD::remove_instance(RID source) {
 			const uint32_t mat_bytes = uint32_t(surface_count) * MATERIAL_BYTES;
 			if (buffers[MATERIALS].is_valid() && mat_offset + mat_bytes <= capacities[MATERIALS]) {
 				device->buffer_clear(buffers[MATERIALS], mat_offset, mat_bytes);
+			}
+			const uint32_t tex_offset = uint32_t(state->first_surface) * SURFACE_TEXTURE_BYTES;
+			const uint32_t tex_bytes = uint32_t(surface_count) * SURFACE_TEXTURE_BYTES;
+			if (buffers[SURFACE_TEXTURES].is_valid() && tex_offset + tex_bytes <= capacities[SURFACE_TEXTURES]) {
+				device->buffer_clear(buffers[SURFACE_TEXTURES], tex_offset, tex_bytes);
 			}
 			const uint32_t flag_offset = uint32_t(state->first_surface) * 4;
 			const uint32_t flag_bytes = uint32_t(surface_count) * 4;
@@ -1162,6 +1537,17 @@ void SurfaceCacheWorldRD::remove_instance(RID source) {
 }
 
 void SurfaceCacheWorldRD::release_geometry(Geometry *geometry) {
+	for (const Geometry::Surface &gs : geometry->surfaces) {
+		if (gs.attr_offset >= 0) {
+			attr_ranges.release(gs.attr_offset, MAX(1, gs.vertices));
+		}
+		if (gs.index_offset >= 0) {
+			index_ranges.release(gs.index_offset, MAX(3, gs.triangles * 3));
+		}
+	}
+	if (geometry->sample_uv_buffer.is_valid()) {
+		device->free_rid(geometry->sample_uv_buffer);
+	}
 	if (geometry->blas.is_valid()) {
 		device->free_rid(geometry->blas);
 	}
@@ -1343,6 +1729,22 @@ void SurfaceCacheWorldRD::dispose() {
 		remove_instance(instances.begin()->key);
 	}
 	if (device) {
+		if (material_tex_set.is_valid() && device->uniform_set_is_valid(material_tex_set)) {
+			device->free_rid(material_tex_set);
+		}
+		material_tex_set = RID();
+		material_tex_set_buffer = RID();
+		mirror_tex_rids.clear();
+		texture_slots.clear();
+		rd_tex_to_slot.clear();
+		if (linear_repeat_sampler.is_valid()) {
+			device->free_rid(linear_repeat_sampler);
+			linear_repeat_sampler = RID();
+		}
+		if (dummy_white_tex.is_valid()) {
+			device->free_rid(dummy_white_tex);
+			dummy_white_tex = RID();
+		}
 		for (RID &rid : buffers) {
 			if (rid.is_valid()) {
 				device->free_rid(rid);

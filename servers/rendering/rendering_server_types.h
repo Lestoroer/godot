@@ -237,12 +237,16 @@ struct SurfaceCacheChange {
 	bool active = false;
 	bool deformed = false;
 	bool shader_displacement = false;
+	uint8_t tlas_mask = 0x03; // lestoroer#gi
 	uint32_t layers = 0;
 	int64_t mesh_revision = 0;
 	Transform3D transform;
 	AABB bounds;
 	PackedInt32Array surface_sides;
 	PackedByteArray surface_opaque;
+	Vector<RID> surface_materials; // lestoroer#gi
+	Vector2 print_scale = Vector2(1.0, 1.0); // lestoroer#gi
+	Vector2 print_offset = Vector2(0.0, 0.0); // lestoroer#gi
 	RSE::LightType light_type = RSE::LIGHT_DIRECTIONAL;
 	Color color;
 	float light_params[RSE::LIGHT_PARAM_MAX] = {};

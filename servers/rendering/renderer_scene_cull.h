@@ -608,6 +608,8 @@ public:
 
 		InstanceBaseData *base_data = nullptr;
 		bool surface_cache_registered = false; // lestoroer#gi
+		bool surface_cache_mirror_only = false; // lestoroer#gi
+		bool surface_cache_mirror_visible = false; // lestoroer#gi
 
 		SelfList<InstancePair>::List pairs;
 		uint64_t pair_check;

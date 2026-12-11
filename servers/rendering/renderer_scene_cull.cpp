@@ -620,9 +620,28 @@ void RendererSceneCull::instance_set_surface_cache_ids(RID p_instance, const Vec
 	// Событие удаления может прийти после освобождения RID.
 	if (!instance && p_ids.is_empty()) return;
 	ERR_FAIL_NULL(instance);
-	instance->surface_cache_registered = !p_ids.is_empty();
+	// lestoroer#gi: маркеры видимости инстанса в TLAS (0 — сброс, 2 — только зеркала, 3 — зеркала и GI поверх SHADOWS_ONLY).
+	const bool prev_mirror_only = instance->surface_cache_mirror_only;
+	const bool prev_mirror_visible = instance->surface_cache_mirror_visible;
+	if (!p_ids.is_empty() && p_ids[0] == 0) {
+		instance->surface_cache_registered = false;
+		instance->surface_cache_mirror_only = false;
+		instance->surface_cache_mirror_visible = false;
+	} else {
+		instance->surface_cache_registered = !p_ids.is_empty();
+		if (!p_ids.is_empty() && p_ids[0] == 2) {
+			instance->surface_cache_mirror_only = true;
+			instance->surface_cache_mirror_visible = false;
+		} else if (!p_ids.is_empty() && p_ids[0] == 3) {
+			instance->surface_cache_mirror_only = false;
+			instance->surface_cache_mirror_visible = true;
+		}
+	}
 	if (instance->base_type == RSE::INSTANCE_MESH && instance->base_data) {
 		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_surface_cache_registered(instance->surface_cache_registered);
+	}
+	if (instance->surface_cache_mirror_only != prev_mirror_only || instance->surface_cache_mirror_visible != prev_mirror_visible) {
+		_surface_cache_queue(instance, RenderingServerTypes::SURFACE_CACHE_DIRTY_BASE | RenderingServerTypes::SURFACE_CACHE_DIRTY_MATERIAL);
 	}
 }
 
@@ -638,9 +657,11 @@ Vector<RenderingServerTypes::SurfaceCacheChange> RendererSceneCull::scenario_sur
 		data.instance = entry.key;
 		data.changes = entry.value;
 		// Вырожденный transform исключает объект из растеризации; GI должен исключить его тоже.
+		const bool gi_active = instance && (instance->baked_light || instance->dynamic_gi); // lestoroer#gi
+		const bool mirror_visible = instance && (instance->cast_shadows != RSE::SHADOW_CASTING_SETTING_SHADOWS_ONLY || instance->surface_cache_mirror_visible); // lestoroer#gi
 		data.active = instance && instance->scenario == scenario && instance->visible &&
 				instance->transform.basis.determinant() != 0 &&
-				((instance->base_type == RSE::INSTANCE_MESH && (instance->baked_light || instance->dynamic_gi) &&
+				((instance->base_type == RSE::INSTANCE_MESH && (gi_active || (instance->surface_cache_mirror_only && mirror_visible)) &&
 						RSG::mesh_storage->mesh_get_surface_count(instance->base) > 0) ||
 						(instance->base_type == RSE::INSTANCE_LIGHT && !_scenario_owns_local_light(scenario, instance))); // lestoroer#local-lights
 		if (data.active) {
@@ -648,6 +669,7 @@ Vector<RenderingServerTypes::SurfaceCacheChange> RendererSceneCull::scenario_sur
 			data.type = instance->base_type;
 			data.transform = instance->transform;
 			data.layers = instance->layer_mask;
+			data.tlas_mask = uint8_t((mirror_visible ? 0x01u : 0x00u) | (gi_active ? 0x02u : 0x00u)); // lestoroer#gi
 			data.bounds = instance->transformed_aabb;
 			if (instance->base_type == RSE::INSTANCE_LIGHT) {
 				data.light_type = RSG::light_storage->light_get_type(instance->base);
@@ -671,8 +693,10 @@ Vector<RenderingServerTypes::SurfaceCacheChange> RendererSceneCull::scenario_sur
 					}
 					data.surface_sides.resize(surface_count);
 					data.surface_opaque.resize(surface_count);
+					data.surface_materials.resize(surface_count); // lestoroer#gi
 					int32_t *sides_w = data.surface_sides.ptrw();
 					uint8_t *opaque_w = data.surface_opaque.ptrw();
+					RID *materials_w = data.surface_materials.ptrw();
 					for (int i = 0; i < surface_count; i++) {
 						RID material = has_override
 								? instance->material_override
@@ -683,6 +707,15 @@ Vector<RenderingServerTypes::SurfaceCacheChange> RendererSceneCull::scenario_sur
 						const bool two_sided = overlay_two_sided || material.is_null() || RSG::material_storage->material_is_surface_cache_two_sided(material);
 						sides_w[i] = two_sided ? 2 : 1;
 						opaque_w[i] = (overlay_opaque && RSG::material_storage->material_is_surface_cache_opaque(material)) ? 1 : 0;
+						materials_w[i] = material; // lestoroer#gi
+					}
+					Variant ps = instance->instance_uniforms.get(SNAME("print_scale")); // lestoroer#gi
+					if (ps.get_type() == Variant::VECTOR2) {
+						data.print_scale = ps;
+					}
+					Variant po = instance->instance_uniforms.get(SNAME("print_offset"));
+					if (po.get_type() == Variant::VECTOR2) {
+						data.print_offset = po;
 					}
 					data.shader_displacement = displacement;
 				}
