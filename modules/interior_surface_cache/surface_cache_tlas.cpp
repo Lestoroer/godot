@@ -62,9 +62,10 @@ bool AccelerationWorld::write_instance(int p_index, const InstanceDesc &p_desc) 
 	RD::AccelerationStructureInstance &instance = instances[p_index];
 	const BitField<RD::AccelerationStructureInstanceFlagBits> new_flags = RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT |
 			(p_desc.opaque ? RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT : RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_OPAQUE_BIT);
-	const bool layout_changed = instance.blas != p_desc.blas || instance.id != p_desc.first_surface || instance.flags != new_flags;
+	const bool layout_changed = instance.blas != p_desc.blas || instance.id != p_desc.first_surface || instance.flags != new_flags || instance.mask != p_desc.mask;
 	instance.blas = p_desc.blas;
 	instance.id = p_desc.first_surface;
+	instance.mask = p_desc.mask;
 	instance.transform = p_desc.transform;
 	instance.flags = new_flags;
 	return layout_changed;
