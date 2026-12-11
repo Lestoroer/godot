@@ -785,6 +785,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
 		// lestoroer#gi
+		actions.renames["SURFACE_CACHE_SCREEN_TEXTURE"] = "surface_cache_gather";
+		actions.custom_samplers["SURFACE_CACHE_SCREEN_TEXTURE"] = "SAMPLER_LINEAR_CLAMP";
 		actions.renames["SURFACE_CACHE_GATHER_USED"] = "surface_cache_gather_used";
 		actions.usage_defines["SURFACE_CACHE_GATHER_USED"] = "#define SURFACE_CACHE_GATHER_INFO_USED\n#define NORMAL_USED\n";
 		actions.renames["SURFACE_CACHE_IRRADIANCE"] = "surface_cache_input";
