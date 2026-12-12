@@ -220,8 +220,9 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 	if (world_hash.is_null() || gather.is_null()) {
 		return fail("Cannot initialize Surface Cache helpers");
 	}
-	if (!bool(world_hash->call("initialize", device))) {
-		return fail(world_hash->get("error"));
+	String init_failure;
+	if (!bool(call_script(world_hash.ptr(), SNAME("initialize"), init_failure, device, profile))) {
+		return fail(init_failure.is_empty() ? String(world_hash->get("error")) : init_failure);
 	}
 	const double change_seconds = world_hash->get("CHANGE_SECONDS");
 	const double change_margin = world_hash->get("CHANGE_MARGIN");
@@ -230,9 +231,8 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 	}
 	change_tracker.configure(change_seconds, change_margin);
 	world_hash_buffer_bytes = uint64_t(MAX(int64_t(world_hash->call("buffer_bytes")), int64_t(0)));
-	String gather_failure;
-	if (!bool(call_script(gather.ptr(), SNAME("initialize"), gather_failure, device, world_hash))) {
-		return fail(gather_failure.is_empty() ? String(gather->get("error")) : gather_failure);
+	if (!bool(call_script(gather.ptr(), SNAME("initialize"), init_failure, device, world_hash, profile))) {
+		return fail(init_failure.is_empty() ? String(gather->get("error")) : init_failure);
 	}
 	dummy = device->storage_buffer_create(64);
 	device->buffer_clear(dummy, 0, 64);
