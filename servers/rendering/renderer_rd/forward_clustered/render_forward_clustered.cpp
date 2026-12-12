@@ -2598,7 +2598,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else if (using_taa) {
 			RD::get_singleton()->draw_command_begin_label("TAA");
 			RENDER_TIMESTAMP("TAA");
-			taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->z_near, p_render_data->scene_data->z_far);
+			// lestoroer#gi: Only the current single-view gather publishes a 2D hit texture.
+			RID reflection_hit;
+			if (surface_cache_gather && surface_cache_gather_texture == SNAME("gi") && rb->get_view_count() == 1 &&
+					rb->has_texture(SNAME("surface_cache"), SNAME("reflection_hit")) &&
+					rb->get_texture_slice_size(SNAME("surface_cache"), SNAME("reflection_hit"), 0) == rb->get_internal_size()) {
+				reflection_hit = rb->get_texture(SNAME("surface_cache"), SNAME("reflection_hit"));
+			}
+			taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->z_near, p_render_data->scene_data->z_far, reflection_hit);
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
