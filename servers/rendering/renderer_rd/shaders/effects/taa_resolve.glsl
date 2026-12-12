@@ -55,6 +55,10 @@ layout(rg16f, set = 0, binding = 3) uniform restrict readonly image2D last_veloc
 layout(set = 0, binding = 4) uniform sampler2D history_buffer;
 layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D output_buffer;
 
+#ifdef USE_REFLECTION_HIT // lestoroer#gi
+layout(set = 0, binding = 6) uniform sampler2D reflection_hit;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	vec2 resolution;
 	float disocclusion_threshold; // 0.1 / max(params.resolution.x, params.resolution.y)
@@ -384,6 +388,12 @@ vec3 temporal_antialiasing(ivec2 pos_group_origin, ivec2 pos_group, ivec2 pos_sc
 	float prev_vel_px = length(velocity_previous * params.resolution);
 	// Static floor/desk pixel newly uncovered by a moving object: force hard clip and fast convergence (zero trail).
 	float object_uncovered = smoothstep(0.35f, 1.5f, prev_vel_px) * (1.0f - smoothstep(0.15f, 0.75f, self_vel_px));
+#ifdef USE_REFLECTION_HIT
+	// lestoroer#gi: Mirror velocity misses motion of the reflected object.
+	if (texelFetch(reflection_hit, pos_screen, 0).g < 0.0) {
+		object_uncovered = 1.0;
+	}
+#endif
 	float reset_factor = clamp(factor_screen + factor_disocclusion, 0.0, 1.0);
 
 	float luma_span = 0.0f;

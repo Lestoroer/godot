@@ -42,6 +42,11 @@
   [surface_cache_inc.glsl](../servers/rendering/renderer_rd/shaders/surface_cache_inc.glsl),
   [scene_forward_clustered.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl).
 
+- **Движение в зеркалах при TAA** —
+  [taa.cpp](../servers/rendering/renderer_rd/effects/taa.cpp),
+  [taa.h](../servers/rendering/renderer_rd/effects/taa.h),
+  [taa_resolve.glsl](../servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl).
+
 - **Состояние рендера** —
   [render_scene_data_rd.cpp](../servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.cpp),
   [render_scene_data_rd.h](../servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h),
