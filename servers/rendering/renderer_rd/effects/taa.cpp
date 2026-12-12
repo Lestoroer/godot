@@ -104,7 +104,8 @@ void TAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RD::DataFormat p_f
 
 	uint32_t view_count = p_render_buffers->get_view_count();
 	Size2i internal_size = p_render_buffers->get_internal_size();
-	Size2i target_size = p_render_buffers->get_target_size();
+	// lestoroer#fix: Both TAA and its velocity history use the internal resolution.
+	const Rect2i rect(Point2i(), internal_size);
 
 	bool just_allocated = false;
 	if (!p_render_buffers->has_texture(SNAME("taa"), SNAME("history"))) {
@@ -131,11 +132,13 @@ void TAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RD::DataFormat p_f
 			RID depth_texture = p_render_buffers->get_depth_texture(v);
 			RID taa_temp = p_render_buffers->get_texture_slice(SNAME("taa"), SNAME("temp"), v, 0);
 			resolve(internal_texture, taa_temp, depth_texture, velocity_buffer, taa_prev_velocity, taa_history, Size2(internal_size.x, internal_size.y), p_z_near, p_z_far, p_reflection_hit); // lestoroer#gi
-			copy_effects->copy_to_rect(taa_temp, internal_texture, Rect2(0, 0, internal_size.x, internal_size.y));
+			// lestoroer#fix: Keep depth in history only. The resolved frame stays opaque.
+			copy_effects->copy_to_rect(taa_temp, internal_texture, rect, false, false, false, false, true);
+			copy_effects->copy_to_rect(taa_temp, taa_history, rect);
+		} else {
+			copy_effects->copy_to_rect(internal_texture, taa_history, rect);
 		}
-
-		copy_effects->copy_to_rect(internal_texture, taa_history, Rect2(0, 0, internal_size.x, internal_size.y));
-		copy_effects->copy_to_rect(velocity_buffer, taa_prev_velocity, Rect2(0, 0, target_size.x, target_size.y));
+		copy_effects->copy_to_rect(velocity_buffer, taa_prev_velocity, rect);
 	}
 
 	RD::get_singleton()->draw_command_end_label();
