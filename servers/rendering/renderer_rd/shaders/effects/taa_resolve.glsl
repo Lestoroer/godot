@@ -191,8 +191,8 @@ void depth_test_max(ivec2 pos, inout float max_depth, inout ivec2 max_pos) {
 }
 
 // Returns velocity with closest depth (3x3 neighborhood)
-void get_closest_pixel_velocity_3x3(in ivec2 group_pos, ivec2 group_origin, out vec2 velocity) {
-	float max_depth = 0.0;
+void get_closest_pixel_velocity_3x3(in ivec2 group_pos, ivec2 group_origin, out vec2 velocity, out float max_depth) { // lestoroer#fix
+	max_depth = 0.0;
 	ivec2 max_pos = group_pos;
 
 	depth_test_max(group_pos + kOffsets3x3[0], max_depth, max_pos);
@@ -372,7 +372,8 @@ vec3 temporal_antialiasing(ivec2 pos_group_origin, ivec2 pos_group, ivec2 pos_sc
 	// silhouettes and prefiltered LED strips overhanging depth edges do not smear onto background walls during scroll.
 	vec2 velocity_self = imageLoad(velocity_buffer, pos_screen).xy;
 	vec2 velocity_closest = vec2(0.0);
-	get_closest_pixel_velocity_3x3(pos_group, pos_group_origin, velocity_closest);
+	float closest_depth; // lestoroer#fix
+	get_closest_pixel_velocity_3x3(pos_group, pos_group_origin, velocity_closest, closest_depth);
 
 	vec2 uv_reprojected = uv + velocity_closest;
 	vec3 color_input = load_color(pos_group);
@@ -403,6 +404,14 @@ vec3 temporal_antialiasing(ivec2 pos_group_origin, ivec2 pos_group, ivec2 pos_sc
 	// subpixel-phase-adaptive blend as soon as subpixel motion begins so thin LED diodes/strips neither
 	// bloat nor lose bloom energy on slow or fast camera rotation.
 	float hdr_nbr = smoothstep(0.62f, 0.92f, nbr_max_tm);
+	// lestoroer#fix: An occluder moving for the first time has no previous velocity.
+	// Reject its history only when the entire 3x3 footprint now lies behind it.
+	if (hdr_nbr > 0.0f && max(self_vel_px, vel_px) < 0.05f && closest_depth > 0.0f) {
+		float previous_depth = -texelFetch(tex_history, pos_screen, 0).a;
+		if (previous_depth > closest_depth * 1.002f) {
+			return tonemap_taa_inverse(color_input);
+		}
+	}
 	float hdr_motion_t = smoothstep(0.05f, 0.75f, vel_px);
 	float hdr_active = hdr_nbr * hdr_motion_t;
 	// Hard clip during camera/object motion or disocclusion (no trailing smears); in stillness use
@@ -444,5 +453,6 @@ void main() {
 	const vec2 uv = (vec2(gl_GlobalInvocationID.xy) + 0.5f) / params.resolution;
 
 	vec3 result = temporal_antialiasing(pos_group_origin, pos_group, pos_screen, uv, history_buffer);
-	imageStore(output_buffer, pos_screen, vec4(result, 1.0));
+	// lestoroer#fix: Negative reverse-Z distinguishes history from the initial color copy.
+	imageStore(output_buffer, pos_screen, vec4(result, -load_depth(pos_group)));
 }
