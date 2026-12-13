@@ -20,15 +20,12 @@
 |                         | Windows (основная)                          | 🍎 macOS (MBP M1 Max)                      |
 |-------------------------|---------------------------------------------|--------------------------------------------|
 | Чекаут форка            | `D:\Godot\godot`                            | `~/godot`                                  |
-| Вызов scons             | `py -m SCons …` ¹                           | `scons …` ²                                |
-| Флаги сборки редактора  | `platform=windows target=editor d3d12=no -j16` | `platform=macos target=editor arch=arm64 vulkan=no -j10` |
-| Бинарь редактора        | `bin\godot.windows.editor.x86_64.exe`       | `bin/godot.macos.editor.arm64`             |
+| Вызов scons             | `python -m SCons …` ¹                           | `scons …` ²                                |
+| Флаги сборки редактора  | `см. шаг 5 для редактора Voxel Underworld` | `platform=macos target=editor arch=arm64 vulkan=no -j10` |
+| Бинарь редактора        | `bin\godot.windows.editor.x86_64.vu_shadow.exe` | `bin/godot.macos.editor.arm64`             |
 | Объектный кеш           | `bin\obj\`                                  | `bin/obj/`                                 |
 
-¹ **Windows:** `scons` НЕ в PATH; `python` в PATH — это заглушка Microsoft Store (падает с
-«Python was not found»). Настоящий Python 3.10 — в `C:\Users\Sergey\AppData\Local\Programs\Python\Python310`,
-SCons 4.10 в его user-site. Поэтому всегда `py -m SCons …`. MSVC (VS2022) scons находит сам —
-Developer-консоль НЕ нужна, годится обычный шелл (PowerShell/Git Bash).
+¹ **Windows** — проверь доступность SCons командой `python -m SCons --version`. Для сборки редактора Voxel Underworld используй команду из шага 5.
 
 ² **🍎 MACOS:** scons ставился `pip3 install --user scons` (Homebrew на маке НЕТ) → бинарь
 `~/Library/Python/3.9/bin/scons`. Если `scons` уже в PATH — просто `scons`.
@@ -41,100 +38,47 @@ dev-сборка (асерты `DEV_ENABLED`, для отладки самого
 
 ## ⚡ Обновить движок на новый релиз — по шагам
 
-> Пример: было `4.7-rc3`, вышел `4.7-stable` — обновляемся. Та же процедура для патча (`4.7.1`)
-> и для нового минора (`4.8-*`). Шаги 0–4, 7–8 одинаковы на Windows и маке; различается только
-> сборка (5–6).
+### 0. Найти точный релиз
 
-### 0. Узнать цель и где её исходник
-```bash
-cd <чекаут форка>          # D:\Godot\godot  (🍎 ~/godot)
-git fetch upstream
-```
-- **Стабл** (`X.Y-stable` или патч `X.Y.Z`): у upstream есть ветка с именем минора. Проверка:
-  ```bash
-  git ls-remote --heads upstream 4.7      # есть строка → исходник = upstream/4.7
-  ```
-  → дальше `REF = upstream/4.7`.
-- **Пре-релиз** (dev/beta/rc, напр. `4.8-rc1`): ветки минора у upstream ещё НЕТ. Исходник —
-  коммит на `master`, ссылка в манифесте `godot-builds`:
-  ```bash
-  git fetch builds "refs/tags/4.8-rc1:refs/tags/4.8-rc1"
-  git show 4.8-rc1:releases/godot-4.8-rc1.json | grep git_reference   # → коммит
-  ```
-  → дальше `REF = <этот коммит>`.
+База действующих сборок указана в разделе «Текущая база». Для обновления
+выбери официальный тег релиза Godot и сверь его коммит. Ветка минора
+меняется после выпуска. Перед слиянием проверь, что рабочая копия чистая.
 
-### 1. Якорь для отката
-```bash
-git tag -f fork-pre-update lestoroer/main     # откат при беде: git reset --hard fork-pre-update
-```
+### 1. Сохранить вершины веток
 
-### 2. Навести `<minor>-base` на исходник
-```bash
-git branch -f 4.7-base <REF>                  # REF = upstream/4.7  (или коммит — для пре-релиза)
-```
+Создай отдельные теги для текущих `lestoroer/main` и `interior-star/main`.
+Старые теги сохраняй.
 
-### 3. Влить в `lestoroer/main`
-> ⚠️ С появлением патчей (см. «Инвентарь патчей») старый read-tree-трюк ЗАПРЕЩЁН — он
-> молча выкинет наши патчи. Теперь только честный merge:
-```bash
-git checkout lestoroer/main
-git merge --no-ff 4.7-base      # конфликты разруливать РУКАМИ, сверяясь с «Инвентарём патчей»
-```
-Конфликт в файле из инвентаря → сохранить и upstream-изменение, и наш `Fork(Lestoroer)`-блок.
-После merge: `grep -rn "Fork(Lestoroer)" core/ editor/ scene/ servers/ drivers/ platform/ modules/ doc/ | wc -l` — число строк-маркеров
-не должно уменьшиться против инвентаря.
-> Историческая справка: пока патчей не было, дерево бралось точь-в-точь read-tree-трюком
-> (`git merge --no-commit || true` + `git read-tree -u --reset 4.7-base`).
+### 2. Подготовить базу
 
-### 4. Проверить, что дерево = upstream
-```bash
-git diff --stat <REF> HEAD     # ДОЛЖНО быть пусто
-cat version.py                 # status = "stable" (или нужный статус) — глянуть глазами
-```
-Не пусто → стоп, разобраться (обычно `REF` указан не туда).
+Установи `<minor>-base` на проверенный коммит тега. В этой ветке хранятся
+только исходники upstream.
 
-### 5. ⚠️ ПЕРЕСОБРАТЬ НАЧИСТО — это те самые грабли
-**Сначала закрыть редактор** (он лочит .exe, иначе линковка упадёт):
-```bash
-# Windows (PowerShell):  Get-Process godot* | Stop-Process -Force
-# 🍎 MACOS:              pkill -f godot.macos.editor      # или просто выйти из редактора
-```
-**Снести объектный кеш и пересобрать.** Удаление `bin/obj` форсит перекомпиляцию строки версии
-во всех файлах — без этого scons НЕ обновит часть version-зависимых объектников, и в GUI останется
-старая версия (подробно — в «Грабли» ниже):
-```bash
-rm -rf bin/obj
+### 3. Перенести общие патчи
 
-# Windows:
-py -m SCons platform=windows target=editor d3d12=no -j16
-# 🍎 MACOS:
-#   scons platform=macos target=editor arch=arm64 vulkan=no -j10
-```
-Время: Windows ~10–20 мин (пересобирается и thirdparty), мак (M1 Max) ~3–5 мин.
-> Быстрее, если жалко времени: вместо всего `bin/obj` снести только годотовские объектники —
-> `rm -rf bin/obj/{core,editor,main,scene,servers,drivers,platform,modules}` (thirdparty не
-> трогаем, строка версии живёт только в коде Godot). Foolproof-вариант — всё равно весь `bin/obj`.
+В ветке `lestoroer/feat-*` от `lestoroer/main` выполни
+`git merge --no-ff --no-commit <minor>-base`. Разреши конфликты по инвентарю
+патчей. При смене минора проверь, что изменения прежней стабильной ветки
+не вернули устаревший код поверх нового релиза.
 
-### 6. Проверить версию (обязательно — ловит граблю)
-```bash
-# Windows (🍎 MACOS: bin/godot.macos.editor.arm64):
-bin/godot.windows.editor.x86_64.exe --version          # → 4.7.stable.custom_build.<hash>
+### 4. Сверить отличия
 
-# Главная проверка: в бинаре НЕ должно остаться старого статуса.
-grep -a -o '4\.7\.rc'     bin/godot.windows.editor.x86_64.exe | wc -l   # → 0
-grep -a -o '4\.7\.stable' bin/godot.windows.editor.x86_64.exe | wc -l   # → >0
-```
-(Замени `rc`/`stable` на старый/новый статус.) Старого статуса ≠ 0 → шаг 5 не дочистил: снеси
-`bin/obj` целиком и пересобери. Затем запусти редактор — внизу Project Manager должна быть новая
-версия, а плашка «Update available» — исчезнуть.
+Проверь `git diff --cached <minor>-base` по инвентарю и сравни с отличиями
+от прежней базы. Сверь `version.py` с релизом и обнови «Текущую базу».
+После проверок, одобрения и ревью влей ветку по разделу «Модель веток».
 
-### 7. Запушить
-```bash
-git push origin lestoroer/main
-git push origin 4.7-base
-```
+### 5. Пересобрать с чистыми объектниками
 
-### 8. Обновить строку «Текущая база» внизу этого файла и закоммитить FORK_NOTES.
+Не прерывай работающий редактор. При смене версии используй чистый каталог
+`bin/obj`. Для Voxel Underworld на Windows запускай из репозитория игры
+`python tools/vu_build_shadow_module.py`. Пути редактора и тестов заданы
+в `config/development.json` игры. Для macOS см. таблицу выше.
+
+### 6. Проверить версию
+
+Запусти редактор из конфигурации игры с `--version`. Сверь версию, статус
+`stable` и первые девять символов `git rev-parse HEAD`. Проверь загрузку проекта.
+Для Interior Star после слияния следуй `docs/run/README.md` игры.
 
 ### (если деплоишь на Quest) Android-библиотека движка тоже устаревает
 Движок в APK приходит НЕ из редактора, а из `godot-lib.template_release.aar` в gradle-шаблоне
@@ -182,21 +126,21 @@ upstream/<minor>  ──►  origin/<minor>-base  ──►  origin/lestoroer/ma
 | Игра | Ветка движка | Содержимое |
 |---|---|---|
 | Voxel Underworld | `lestoroer/main` | общие патчи из инвентаря ниже |
-| Interior Star | `interior-star/main` | всё из `lestoroer/main` и патчи Interior Star, прежде всего Surface Cache GI; их инвентарь — в `FORK_NOTES.md` этой ветки |
+| Interior Star | `interior-star/main` | всё из `lestoroer/main` и патчи Interior Star, прежде всего Surface Cache GI; их карта — в `fork.md` этой ветки |
 
 Interior Star на `lestoroer/main` не работает: её шейдеры требуют патчей своей ветки.
 
-- `<minor>-base` (напр. `4.7-base`) — чистое зеркало исходника релиза. Напрямую не коммитить.
+- `<minor>-base` (напр. `4.8-base`) — чистое зеркало исходника релиза. Напрямую не коммитить.
 - `lestoroer/main` — интеграционная. Напрямую не коммитить — только `git merge --no-ff` из
   `lestoroer/feat-*`/`fix-*`. Не rebase, не force-push.
-- Фича: ветка `lestoroer/feat-<имя>` от main → коммиты с префиксом `[Lestoroer]` → push →
+- Фича: ветка `lestoroer/feat-<имя>` от main → коммиты с префиксом `[Lestoroer]` →
   `git merge --no-ff` обратно в main.
 - `interior-star/main` принимает `git merge --no-ff` из `lestoroer/main` и из
   `interior-star/feat-*`/`fix-*` (коммиты тоже с префиксом `[Lestoroer]`). Обратно в
   `lestoroer/main` она не вливается. Патч, нужный обеим играм, делают отдельной
   `lestoroer/feat-*` от `lestoroer/main` и проверяют на Voxel Underworld, включая Quest.
 - Обновление upstream: шаги выше для `lestoroer/main`, затем `git merge --no-ff lestoroer/main`
-  в `interior-star/main`, пересборка и проверки Surface Cache из игры (`lighting/surface_cache/`).
+  в `interior-star/main`, пересборка и проверки Surface Cache из игры (`game/features/lighting/subsystems/gi/`).
 
 ## Чего НЕ делать
 - Не коммитить напрямую в `<minor>-base`, `lestoroer/main` и `interior-star/main`.
@@ -205,12 +149,7 @@ Interior Star на `lestoroer/main` не работает: её шейдеры �
 - Не пропускать шаг 5 (чистый ребилд) при смене версии — иначе призрак старой версии в GUI.
 
 ## Текущая база
-**`4.7.2-stable`** — официальный тег Godot, commit `ed1daf0bf0`. Влит в
-`lestoroer/main` 22.08.2026 merge-коммитом `4ae2727fa6`. Сейчас в `lestoroer/main` пять
-патчей движка из инвентаря ниже и описание внешнего модуля VU; четыре неиспользуемых патча
-удалены 05.10.2026. Якорь состояния непосредственно до обновления — теги
-`fork-pre-update` и `fork-pre-4.7.2-stable`; исторические якоря —
-`fork-pre-4.7-stable` и `fork-pre-4.7-upgrade`.
+**`4.8-stable`** — официальный тег Godot, коммит `6b1d9928da`.
 
 ## Инвентарь патчей
 Все строки патчей помечены `Fork(Lestoroer)` в комментарии — greppable. Формат: ветка | файлы | зачем.
@@ -231,7 +170,7 @@ Interior Star на `lestoroer/main` не работает: её шейдеры �
    HWND, display surface, swapchain,
    taskbar/Alt-Tab, системного фокуса, захвата физической мыши, звукового устройства и XR.
    Основан на идее draft PR [godotengine/godot#94530](https://github.com/godotengine/godot/pull/94530),
-   но перенесён на современную архитектуру 4.7 как компактный наследник
+   но реализован как компактный наследник
    `DisplayServerHeadless`; код устаревшего PoC не cherry-pick'ался. Windows-only, только Vulkan,
    только запуск проекта; editor/project manager, XR и OS-subwindows намеренно запрещены.
    Режим выбирается только явно через CLI и никогда не участвует в fallback. Конфликтующий
