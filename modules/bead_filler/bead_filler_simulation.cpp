@@ -298,12 +298,12 @@ double BeadFillerSimulation::floor_height(double p_x, double p_y, double p_z) {
 		return p_y - FLOOR_SEARCH_DEPTH;
 	}
 	const double lift = 0.04;
-	PhysicsDirectSpaceState3D::RayParameters ray;
+	PS3DT::RayParameters ray;
 	ray.from = Vector3(p_x, p_y + lift, p_z);
 	ray.to = Vector3(p_x, p_y - FLOOR_SEARCH_DEPTH, p_z);
 	ray.exclude = excluded_bodies;
 	ray.collision_mask = collision_mask;
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	if (!space_state->intersect_ray(ray, hit)) {
 		return p_y - FLOOR_SEARCH_DEPTH;
 	}
@@ -321,12 +321,12 @@ void BeadFillerSimulation::confine(BeadFillerWorldBead &r_bead, double p_from_x,
 		return;
 	}
 	const Vector3 direction = motion / distance;
-	PhysicsDirectSpaceState3D::RayParameters ray;
+	PS3DT::RayParameters ray;
 	ray.from = from;
 	ray.to = from + direction * (distance + r_bead.radius);
 	ray.exclude = excluded_bodies;
 	ray.collision_mask = collision_mask;
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	if (!space_state->intersect_ray(ray, hit) || Math::abs(hit.normal.y) > 0.7) {
 		return;
 	}

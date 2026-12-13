@@ -1,6 +1,6 @@
 # Солнце по кастерам
 
-Код карты лежит в [renderer_scene_cull_sun.cpp](../servers/rendering/renderer_scene_cull_sun.cpp). В
+Код карты лежит в [renderer_scene_cull_sun.cpp](../servers/rendering/renderer_scene_cull_sun.cpp), подключение — в [SCsub](../servers/rendering/SCsub). В
 [renderer_scene_cull.cpp](../servers/rendering/renderer_scene_cull.cpp) остаются зацепки с метками: выбор режима
 у направленного света, учёт изменений и удаления кастеров, шаги карты в кадре.
 
@@ -55,9 +55,6 @@
   [renderer_scene_render.h](../servers/rendering/renderer_scene_render.h),
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp),
   [render_forward_clustered.h](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h).
-
-- **Режим не отсекает кастеры по кадру камеры в штатном кулле** —
-  [rendering_light_culler.cpp](../servers/rendering/rendering_light_culler.cpp).
 
 - **Проход теней режима рисует LOD0** —
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp),

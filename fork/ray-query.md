@@ -1,6 +1,6 @@
 # Ray query и расширения BLAS
 
-- **Поддержка Vulkan ray query и чтения позиций треугольников из BLAS** —
+- **Чтение позиций треугольников из BLAS через Vulkan ray query** —
   [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
   [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h),
   [rendering_device_commons.h](../servers/rendering/rendering_device_commons.h).

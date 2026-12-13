@@ -31,6 +31,7 @@
 #include "shader_rd.h"
 
 #include "core/config/engine.h"
+#include "core/io/compression.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/worker_thread_pool.h"
@@ -148,6 +149,14 @@ void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
 	}
 }
 
+CharString ShaderRD::_decompress_code(const uint8_t *p_compressed, int p_compressed_size, int p_size) {
+	CharString code;
+	code.resize_uninitialized(p_size);
+	const int64_t ret = Compression::decompress((uint8_t *)code.ptrw(), p_size, p_compressed, p_compressed_size, Compression::MODE_DEFLATE);
+	ERR_FAIL_COND_V_MSG(ret != p_size, CharString(), "Embedded shader code is corrupt.");
+	return code;
+}
+
 void ShaderRD::setup(const char *p_vertex_code, const char *p_fragment_code, const char *p_compute_code, const char *p_name) {
 	name = p_name;
 
@@ -253,6 +262,7 @@ void ShaderRD::_initialize_version(Version *p_version) {
 	_clear_version(p_version);
 
 	p_version->valid = false;
+	p_version->compilation_failed = false; // lestoroer#shader-cache
 	p_version->dirty = false;
 
 	p_version->variants.resize_initialized(variant_defines.size());
@@ -261,6 +271,7 @@ void ShaderRD::_initialize_version(Version *p_version) {
 	p_version->variants_cached.resize_initialized(variant_defines.size());
 	p_version->variant_data.resize(variant_defines.size());
 	p_version->group_compilation_tasks.resize_initialized(group_enabled.size());
+	p_version->group_loaded_from_cache.resize_initialized(group_enabled.size());
 }
 
 void ShaderRD::_clear_version(Version *p_version) {
@@ -669,30 +680,47 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 		p_version->variant_data.write[variant_id] = variant_bytes;
 	}
 
+	// lestoroer#shader-cache
+	p_version->group_loaded_from_cache.write[p_group] = true;
 	for (uint32_t i = 0; i < variant_count; i++) {
 		int variant_id = group_to_variant_map[p_group][i];
 		if (!variants_enabled[variant_id]) {
-			// Fork(Lestoroer)
 			continue;
 		}
 		p_version->variants_cached.write[variant_id] = true;
 		// Previously returned placeholders may already be referenced by pipelines.
-		if (p_version->variants_requested[variant_id]) {
-			ERR_FAIL_COND_V(_materialize_cached_variant(p_version, variant_id).is_null(), false);
+		if (p_version->variants_requested[variant_id] && _materialize_cached_variant(p_version, variant_id).is_null()) {
+			break;
 		}
 	}
 
-	p_version->valid = true;
+	p_version->valid = !p_version->compilation_failed;
 	return true;
 }
 
-// Fork(Lestoroer)
+// lestoroer#shader-cache
 RID ShaderRD::_materialize_cached_variant(Version *p_version, int p_variant) {
 	RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_version->variant_data[p_variant], p_version->variants[p_variant], immutable_samplers);
-	ERR_FAIL_COND_V(shader.is_null(), RID());
-	p_version->variants.write[p_variant] = shader;
+	if (shader.is_null()) {
+		const int group = variant_to_group[p_variant];
+		const int local_variant = group_to_variant_map[group].find(p_variant);
+		ERR_FAIL_COND_V(local_variant < 0, RID());
+		// A placeholder RID can survive an early compilation error. Require fresh bytecode too.
+		p_version->variant_data.write[p_variant].clear();
+		_compile_variant(local_variant, { p_version, group });
+		if (p_version->variant_data[p_variant].is_empty() || p_version->variants[p_variant].is_null()) {
+			p_version->compilation_failed = true;
+			p_version->valid = false;
+			return RID();
+		}
+		if (shader_cache_user_dir_valid) {
+			_save_to_cache(p_version, group);
+		}
+	} else {
+		p_version->variants.write[p_variant] = shader;
+	}
 	p_version->variants_cached.write[p_variant] = false;
-	return shader;
+	return p_version->variants[p_variant];
 }
 
 void ShaderRD::_save_to_cache(Version *p_version, int p_group) {
@@ -738,6 +766,7 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 	// Fork(Lestoroer)
 	for (int variant : group_to_variant_map[p_group]) {
 		p_version->variants_cached.write[variant] = false;
+		p_version->variant_data.write[variant].clear(); // lestoroer#shader-cache
 	}
 
 	CompileData compile_data;
@@ -746,6 +775,7 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 
 	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
 	p_version->group_compilation_tasks.write[p_group] = group_task;
+	p_version->group_loaded_from_cache.write[p_group] = false;
 }
 
 void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
@@ -763,37 +793,26 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		if (!variants_enabled[variant_id]) {
 			continue; // Disabled.
 		}
-		if (p_version->variants[variant_id].is_null()) {
+		// lestoroer#shader-cache
+		if (p_version->variant_data[variant_id].is_empty() || p_version->variants[variant_id].is_null()) {
 			all_valid = false;
 			break;
 		}
 	}
 
+	// lestoroer#shader-cache: Other groups can still write to these vectors. _clear_version waits for them.
 	if (!all_valid) {
-		// Clear versions if they exist.
-		for (int i = 0; i < variant_defines.size(); i++) {
-			if (!variants_enabled[i] || !group_enabled[variant_defines[i].group]) {
-				continue; // Disabled.
-			}
-			if (!p_version->variants[i].is_null()) {
-				RD::get_singleton()->free_rid(p_version->variants[i]);
-			}
-		}
-
-		p_version->variants.clear();
-		p_version->variant_data.clear();
-		// Fork(Lestoroer)
-		p_version->variants_requested.clear();
-		p_version->variants_cached.clear();
+		p_version->compilation_failed = true;
+		p_version->valid = false;
 		return;
 	}
 #if ENABLE_SHADER_CACHE
-	else if (shader_cache_user_dir_valid) {
+	if (shader_cache_user_dir_valid && !p_version->group_loaded_from_cache[p_group]) {
 		_save_to_cache(p_version, p_group);
 	}
 #endif
 
-	p_version->valid = true;
+	p_version->valid = !p_version->compilation_failed;
 }
 
 void ShaderRD::_compile_ensure_finished(Version *p_version) {

@@ -2,10 +2,10 @@
 // Alpha экранного GI хранит глубину поверхности pre-pass; другие поверхности читают мировой кеш.
 
 // Хеширование и выборка должны совпадать с world_hash_layout/world_hash_access игры.
-layout(set = 1, binding = 37, std430) readonly buffer SurfaceCacheHashLookup { uvec4 data[]; } surface_cache_hash_lookup;
-layout(set = 1, binding = 38, std430) readonly buffer SurfaceCacheHashRooms { uvec4 header; vec4 data[]; } surface_cache_hash_rooms;
+layout(set = 1, binding = 39, std430) readonly buffer SurfaceCacheHashLookup { uvec4 data[]; } surface_cache_hash_lookup;
+layout(set = 1, binding = 40, std430) readonly buffer SurfaceCacheHashRooms { uvec4 header; vec4 data[]; } surface_cache_hash_rooms;
 
-layout(set = 1, binding = 41) uniform texture2D surface_cache_gather;
+layout(set = 1, binding = 42) uniform texture2D surface_cache_gather;
 layout(set = 1, binding = 43) uniform texture2D surface_cache_reflection;
 
 const float SURFACE_CACHE_HASH_CELL_FALLBACK = 0.08;
