@@ -109,11 +109,8 @@ void MaterialCapture::free_if_idle(RD *p_device, int64_t p_frame, int64_t p_idle
 	}
 }
 
-void MaterialCapture::run(RD *p_device, const Kernel &p_kernel, RID p_source, RID p_chart, RID p_materials, RID p_world_events, RID p_surface_flags, RID p_sample_uvs, RID p_tex_set, int p_first_surface, int p_surface_count, int p_columns, int p_square, const Vector2i &p_geometry_size, int64_t p_frame, double &r_draw_ms, bool p_clear_flags) {
+void MaterialCapture::run(RD *p_device, const Kernel &p_kernel, RID p_source, RID p_chart, RID p_materials, RID p_world_events, RID p_surface_flags, RID p_sample_uvs, RID p_tex_set, int p_first_surface, int p_surface_count, int p_columns, int p_square, const Vector2i &p_geometry_size, int64_t p_frame, double &r_draw_ms) {
 	last_frame = p_frame;
-	if (p_clear_flags) {
-		p_device->buffer_clear(p_surface_flags, p_first_surface * 4, p_surface_count * 4);
-	}
 	if (!cached_set.is_valid() || cached_materials != p_materials || cached_world_events != p_world_events || cached_surface_flags != p_surface_flags || cached_sample_uvs != p_sample_uvs || !p_device->uniform_set_is_valid(cached_set)) {
 		LocalVector<RD::Uniform> bindings;
 		bindings.reserve(8);

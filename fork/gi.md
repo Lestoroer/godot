@@ -14,6 +14,9 @@
   [surface_cache_tlas.cpp](../modules/interior_surface_cache/surface_cache_tlas.cpp),
   [surface_cache_tlas.h](../modules/interior_surface_cache/surface_cache_tlas.h).
 
+- **Изменения экземпляров и распределение работы по кадрам** —
+  [surface_cache_scene.cpp](../modules/interior_surface_cache/surface_cache_scene.cpp).
+
 - **События изменения сцены** —
   [renderer_scene_cull.cpp](../servers/rendering/renderer_scene_cull.cpp),
   [renderer_scene_cull.h](../servers/rendering/renderer_scene_cull.h).

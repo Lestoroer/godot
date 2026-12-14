@@ -1422,6 +1422,7 @@ void RendererSceneCull::instance_attach_skeleton(RID p_instance, RID p_skeleton)
 	}
 
 	instance->skeleton = p_skeleton;
+	_surface_cache_queue(instance, RenderingServerTypes::SURFACE_CACHE_DIRTY_POSE); // lestoroer#gi
 
 	if (p_skeleton.is_valid()) {
 		//update the dependency now, so if cleared, we remove it

@@ -24,7 +24,15 @@ uint surface_cache_hash(uint x) {
 	return x ^ (x >> 16u);
 }
 
-uint surface_cache_hash_room(vec3 position) {
+// Сторону стен и потолка определяет проба вдоль нормали. У пола достаточно, чтобы
+// над срезом была сама поверхность или проба (верх пола). Боковой срез остаётся снаружи.
+bool surface_cache_room_contains(vec3 probe, float surface_y, vec3 low, vec3 high) {
+	vec3 lower_test = vec3(probe.x, max(surface_y, probe.y), probe.z);
+	return all(greaterThanEqual(lower_test, low)) && all(lessThanEqual(probe, high));
+}
+
+uint surface_cache_hash_room(vec3 surface, vec3 normal) {
+	vec3 position = surface + normal * SURFACE_CACHE_HASH_ROOM_PROBE;
 	uint count = surface_cache_hash_rooms.header.x;
 	if (count == 0u) {
 		return 0u;
@@ -32,7 +40,7 @@ uint surface_cache_hash_room(vec3 position) {
 	if (surface_cache_hash_rooms.header.z != 0u) {
 		for (uint room = 0u; room < count; room++) {
 			uint base = room * 2u;
-			if (all(greaterThanEqual(position, surface_cache_hash_rooms.data[base].xyz)) && all(lessThanEqual(position, surface_cache_hash_rooms.data[base + 1u].xyz))) {
+			if (surface_cache_room_contains(position, surface.y, surface_cache_hash_rooms.data[base].xyz, surface_cache_hash_rooms.data[base + 1u].xyz)) {
 				return room + 1u;
 			}
 		}
@@ -43,7 +51,8 @@ uint surface_cache_hash_room(vec3 position) {
 		vec3 local = vec3(dot(surface_cache_hash_rooms.data[base].xyz, position) + surface_cache_hash_rooms.data[base].w,
 				dot(surface_cache_hash_rooms.data[base + 1u].xyz, position) + surface_cache_hash_rooms.data[base + 1u].w,
 				dot(surface_cache_hash_rooms.data[base + 2u].xyz, position) + surface_cache_hash_rooms.data[base + 2u].w);
-		if (all(greaterThanEqual(local, surface_cache_hash_rooms.data[base + 3u].xyz)) && all(lessThanEqual(local, surface_cache_hash_rooms.data[base + 4u].xyz))) {
+		float surface_y = dot(surface_cache_hash_rooms.data[base + 1u].xyz, surface) + surface_cache_hash_rooms.data[base + 1u].w;
+		if (surface_cache_room_contains(local, surface_y, surface_cache_hash_rooms.data[base + 3u].xyz, surface_cache_hash_rooms.data[base + 4u].xyz)) {
 			return room + 1u;
 		}
 	}
@@ -104,7 +113,7 @@ vec3 surface_cache_world_irradiance(vec3 position, vec3 normal) {
 	vec3 magnitude = abs(normal);
 	uint axis = magnitude.x >= magnitude.y && magnitude.x >= magnitude.z ? 0u : (magnitude.y >= magnitude.z ? 1u : 2u);
 	uint face = axis * 2u + (normal[axis] < 0.0 ? 1u : 0u);
-	uint tag = (face << 16u) | (surface_cache_hash_room(position + normal * SURFACE_CACHE_HASH_ROOM_PROBE) << 20u);
+	uint tag = (face << 16u) | (surface_cache_hash_room(position, normal) << 20u);
 	vec3 light;
 	return surface_cache_hash_smooth(position, axis, tag, light) ? max(light, vec3(0.0)) : vec3(0.0);
 }

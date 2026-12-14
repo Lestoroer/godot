@@ -52,7 +52,7 @@ public:
 	void queue_update(RID p_source);
 	void remove(RID p_source);
 	bool has_instance(RID p_source) const { return owner_indices.has(p_source); }
-	bool has_pending_updates() const { return !pending_update.is_empty(); }
+	bool has_pending_updates() const { return structure_dirty || !pending_add.is_empty() || !pending_update.is_empty(); }
 	bool is_valid() const { return tlas.is_valid(); }
 	RID get_tlas() const { return tlas; }
 	bool rebuild(RD *p_device, InstanceResolver p_resolve, const void *p_ctx, double &r_tlas_ms, int64_t &r_tlas_builds, int64_t &r_tlas_refits);

@@ -342,6 +342,7 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	operation_ms["mesh_pack"] = (OS::get_singleton()->get_ticks_usec() - stage_start) / 1000.0;
 
 	stage_start = OS::get_singleton()->get_ticks_usec();
+	uint64_t capture_mesh_bytes = capture_corners.size() * sizeof(Vector2);
 	Ref<ArrayMesh> capture_mesh;
 	capture_mesh.instantiate();
 	const ArrayMesh *array_mesh = Object::cast_to<ArrayMesh>(p_resource);
@@ -379,8 +380,9 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 				shapes.append_array(_remap_vertices(source.blend_shape_data.ptr() + shape_bytes * shape, shape_vertex_size, shape_normal_size, source.vertex_count, remap));
 			}
 		}
-		capture_mesh->add_surface(source.format & ~uint64_t(RSE::ARRAY_FORMAT_INDEX), Mesh::PRIMITIVE_TRIANGLES,
-				_remap_vertices(source.vertex_data.ptr(), vertex_size, normal_size, source.vertex_count, remap),
+		const Vector<uint8_t> vertices = _remap_vertices(source.vertex_data.ptr(), vertex_size, normal_size, source.vertex_count, remap);
+		capture_mesh_bytes += uint64_t(vertices.size()) + attributes.size() + skin.size() + shapes.size();
+		capture_mesh->add_surface(source.format & ~uint64_t(RSE::ARRAY_FORMAT_INDEX), Mesh::PRIMITIVE_TRIANGLES, vertices,
 				attributes, skin, corner_count, Vector<uint8_t>(), 0, source.aabb, shapes, source.bone_aabbs,
 				Vector<RenderingServerTypes::SurfaceData::LOD>(), source.uv_scale);
 		if (p_resource) {
@@ -398,6 +400,7 @@ Dictionary SurfaceCacheGeometry::_prepare(const Mesh *p_resource, RID p_mesh, co
 	result["operation_ms"] = operation_ms;
 	result["layout"] = layout;
 	result["mesh"] = capture_mesh;
+	result["capture_mesh_bytes"] = capture_mesh_bytes;
 	result["vertex_data"] = vertex_data;
 	result["index_data"] = index_data;
 	result["attr_data"] = attr_data;

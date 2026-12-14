@@ -7,8 +7,6 @@
 #include "core/object/class_db.h"
 #include "core/templates/sort_array.h"
 #include "servers/rendering/renderer_compositor.h"
-#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -30,17 +28,6 @@ static constexpr uint32_t TEX_FLAG_HAS_ALBEDO = 1u << 2;
 static constexpr uint32_t TEX_FLAG_HAS_EMISSION = 1u << 3;
 static constexpr uint32_t TEX_FLAG_PAINT_MASK = 1u << 4;
 static constexpr uint32_t PAGE_BYTES = 2097152;
-// Детерминированные бюджеты по объёму геометрии (вместо плавающего wall-clock EMA).
-static constexpr int STARTUP_PREPARE_TRIANGLES = 1500000;
-static constexpr int STARTUP_PREPARE_MESHES = 64;
-static constexpr int STARTUP_CAPTURE_LIMIT = 128;
-static constexpr int UPDATE_PREPARE_TRIANGLES = 35000;
-static constexpr int UPDATE_PREPARE_MESHES = 2;
-static constexpr int UPDATE_ADD_CAPTURE_LIMIT = 4;
-static constexpr int UPDATE_RECAPTURE_LIMIT = 4;
-static constexpr real_t SHELL_MIN_AREA = 8.0;
-static constexpr real_t SHELL_MIN_EXTENT = 2.0;
-static constexpr int SHELL_MAX_TRIANGLES = 50000;
 static constexpr uint32_t RAY_GEOMETRY_BITS = RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
 static constexpr uint32_t POSED_VERTEX_BITS = RD::BUFFER_CREATION_AS_STORAGE_BIT | RAY_GEOMETRY_BITS;
 
@@ -49,82 +36,6 @@ static uint32_t round_up(uint32_t value, uint32_t step) {
 }
 static uint32_t page_size(uint32_t size) {
 	return round_up(size, size > PAGE_BYTES ? PAGE_BYTES : 16);
-}
-static String geometry_key(const RenderingServerTypes::SurfaceCacheChange &change) {
-	return vformat("%s/%d/%s", change.base, change.mesh_revision, change.surface_sides);
-}
-static real_t bounds_area(const AABB &p_bounds) {
-	const Vector3 &s = p_bounds.size;
-	return real_t(2.0) * (s.x * s.y + s.y * s.z + s.z * s.x);
-}
-static real_t bounds_max_extent(const AABB &p_bounds) {
-	const Vector3 &s = p_bounds.size;
-	return MAX(s.x, MAX(s.y, s.z));
-}
-static int64_t quantize_mm(real_t p_v) {
-	return int64_t(Math::round(double(p_v) * 1000.0));
-}
-
-struct DeterministicOrder {
-	int tier = 2;
-	int64_t primary = 0; // Положительное для возрастания (distance_sq), отрицательное для убывания (-area).
-	int64_t px = 0, py = 0, pz = 0;
-	int64_t sx = 0, sy = 0, sz = 0;
-	int triangles = 0;
-	uint64_t rid_id = 0;
-	RID source;
-
-	bool operator<(const DeterministicOrder &p_other) const {
-		if (tier != p_other.tier) {
-			return tier < p_other.tier;
-		}
-		if (primary != p_other.primary) {
-			return primary < p_other.primary;
-		}
-		if (px != p_other.px) {
-			return px < p_other.px;
-		}
-		if (py != p_other.py) {
-			return py < p_other.py;
-		}
-		if (pz != p_other.pz) {
-			return pz < p_other.pz;
-		}
-		if (sx != p_other.sx) {
-			return sx > p_other.sx;
-		}
-		if (sy != p_other.sy) {
-			return sy > p_other.sy;
-		}
-		if (sz != p_other.sz) {
-			return sz > p_other.sz;
-		}
-		if (triangles != p_other.triangles) {
-			return triangles < p_other.triangles;
-		}
-		return rid_id < p_other.rid_id;
-	}
-};
-
-static DeterministicOrder make_order(RID p_source, const AABB &p_bounds, int p_tier, bool p_by_distance, const Vector3 &p_view_origin, int p_triangles) {
-	DeterministicOrder o;
-	o.tier = p_tier;
-	const real_t area = bounds_area(p_bounds);
-	if (p_by_distance) {
-		o.primary = quantize_mm(p_bounds.get_center().distance_squared_to(p_view_origin));
-	} else {
-		o.primary = -quantize_mm(area);
-	}
-	o.px = quantize_mm(p_bounds.position.x);
-	o.py = quantize_mm(p_bounds.position.y);
-	o.pz = quantize_mm(p_bounds.position.z);
-	o.sx = quantize_mm(p_bounds.size.x);
-	o.sy = quantize_mm(p_bounds.size.y);
-	o.sz = quantize_mm(p_bounds.size.z);
-	o.triangles = p_triangles;
-	o.rid_id = p_source.get_id();
-	o.source = p_source;
-	return o;
 }
 
 void SurfaceCacheWorldRD::_bind_methods() {
@@ -141,8 +52,8 @@ void SurfaceCacheWorldRD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_operation_ms"), &SurfaceCacheWorldRD::get_operation_ms);
 	ClassDB::bind_method(D_METHOD("buffer_report"), &SurfaceCacheWorldRD::buffer_report);
 	ClassDB::bind_method(D_METHOD("get_probe_resources"), &SurfaceCacheWorldRD::get_probe_resources);
+	ClassDB::bind_method(D_METHOD("get_probe_instances"), &SurfaceCacheWorldRD::get_probe_instances);
 	ClassDB::bind_static_method(get_class_static(), D_METHOD("pack_moved_groups", "moves"), &SurfaceCacheWorldRD::pack_moved_groups);
-	ClassDB::bind_static_method(get_class_static(), D_METHOD("pack_gather_view", "projection", "camera", "prev_view_proj", "prev_camera_pos", "size_frame_div", "probe_grid", "counts_moved", "state_flags", "time", "profile_floats", "profile_ints"), &SurfaceCacheWorldRD::pack_gather_view);
 	ClassDB::bind_static_method(get_class_static(), D_METHOD("set_measure_gpu_time", "enabled"), &SurfaceCacheWorldRD::set_measure_gpu_time);
 	ClassDB::bind_static_method(get_class_static(), D_METHOD("get_gpu_time_ms"), &SurfaceCacheWorldRD::get_gpu_time_ms);
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "error"), "", "get_error");
@@ -153,21 +64,6 @@ void SurfaceCacheWorldRD::_bind_methods() {
 
 Dictionary SurfaceCacheWorldRD::pack_moved_groups(const TypedArray<Dictionary> &p_moves) {
 	return MovedGroupsBuilder::pack_from_dictionaries(p_moves);
-}
-
-PackedByteArray SurfaceCacheWorldRD::pack_gather_view(
-		const Projection &p_projection,
-		const Transform3D &p_camera,
-		const Projection &p_prev_view_proj,
-		const Vector3 &p_prev_camera_pos,
-		const Vector4i &p_size_frame_div,
-		const Vector4i &p_probe_grid,
-		const Vector4i &p_counts_moved,
-		const Vector4i &p_state_flags,
-		const Vector4 &p_time,
-		const PackedFloat32Array &p_profile_floats,
-		const PackedInt32Array &p_profile_ints) {
-	return SurfaceCache::pack_gather_view(p_projection, p_camera, p_prev_view_proj, p_prev_camera_pos, p_size_frame_div, p_probe_grid, p_counts_moved, p_state_flags, p_time, p_profile_floats, p_profile_ints);
 }
 
 void SurfaceCacheWorldRD::attach(RID world, const Ref<Resource> &settings) {
@@ -230,12 +126,9 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 		return fail("Surface Cache world hash does not declare CHANGE_SECONDS, CHANGE_MARGIN and resolve_count");
 	}
 	change_tracker.configure(change_seconds, change_margin);
-	world_hash_buffer_bytes = uint64_t(MAX(int64_t(world_hash->call("buffer_bytes")), int64_t(0)));
 	if (!bool(call_script(gather.ptr(), SNAME("initialize"), init_failure, device, world_hash, profile))) {
 		return fail(init_failure.is_empty() ? String(gather->get("error")) : init_failure);
 	}
-	dummy = device->storage_buffer_create(64);
-	device->buffer_clear(dummy, 0, 64);
 	{
 		RD::TextureFormat tf;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
@@ -265,8 +158,12 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 		if (!linear_repeat_sampler.is_valid()) {
 			return fail("Surface Cache cannot create texture sampler");
 		}
-		texture_slots.resize(MAX_SURFACE_TEXTURES);
-		for (uint32_t i = 0; i < MAX_SURFACE_TEXTURES; ++i) {
+		const int64_t slot_count = gather->get("SURFACE_TEXTURE_COUNT");
+		if (slot_count < 2 || slot_count > INT32_MAX) {
+			return fail("Surface Cache requires a valid SURFACE_TEXTURE_COUNT including the white texture");
+		}
+		texture_slots.resize(uint32_t(slot_count));
+		for (uint32_t i = 0; i < texture_slots.size(); ++i) {
 			texture_slots[i].rd_texture = dummy_white_tex;
 			texture_slots[i].ref_count = (i == 0) ? 1 : 0;
 		}
@@ -305,329 +202,62 @@ void SurfaceCacheWorldRD::render_frame() {
 void SurfaceCacheWorldRD::update_world() {
 	moved_builder.clear();
 	frame_moved_counts = Vector2i();
-	bool geometry_changed = false;
-	LocalVector<Instance *> dirty;
-	HashSet<Instance *> dirty_set;
-	auto mark_dirty = [&](Instance *p_inst) {
-		if (p_inst && !dirty_set.has(p_inst)) {
-			dirty_set.insert(p_inst);
-			dirty.push_back(p_inst);
-		}
-	};
-
-	// 1. Разбираем свежий опрос сцены: REMOVE, LIGHT и MOVE_OR_POSE применяются немедленно,
-	// а ADD/REPLACE и RECAPTURE попадают в свои раздельные очереди.
-	Vector<RenderingServerTypes::SurfaceCacheChange> polled = RenderingServer::get_singleton()->scenario_surface_cache_poll(scenario);
-	for (int i = 0; i < polled.size(); ++i) {
-		RenderingServerTypes::SurfaceCacheChange change = polled[i];
-		RID source = change.instance;
-		if (!change.active) {
-			deferred_adds.erase(source);
-			deferred_recaptures.erase(source);
-			if (instances.has(source)) {
-				remove_instance(source);
-				geometry_changed = true;
-			}
-			if (light_store.remove_light(source)) {
-				capacity_dirty = true;
-			}
-			continue;
-		}
-		if (change.type == RSE::INSTANCE_LIGHT) {
-			if (light_store.upsert_light(source, change)) {
-				capacity_dirty = true;
-			}
-			continue;
-		}
-		if (change.shader_displacement) {
-			WARN_PRINT_ONCE("Surface Cache: skipping instance with shader vertex displacement; use mesh, skin or morph geometry.");
-			deferred_adds.erase(source);
-			deferred_recaptures.erase(source);
-			if (instances.has(source)) {
-				remove_instance(source);
-				geometry_changed = true;
-			}
-			continue;
-		}
-
-		if (Instance **existing_ptr = instances.getptr(source)) {
-			Instance &state = **existing_ptr;
-			const bool sides_changed = !change.surface_sides.is_empty() && state.sides != change.surface_sides;
-			const bool is_replace = state.base != change.base || state.mesh_revision != change.mesh_revision || sides_changed;
-			if (is_replace) {
-				deferred_recaptures.erase(source);
-				if (change.surface_sides.is_empty()) {
-					change.surface_sides = state.sides;
-					change.surface_opaque = state.cpu_opaque;
-					change.surface_materials = state.materials;
-					change.print_scale = state.print_scale;
-					change.print_offset = state.print_offset;
-				}
-				if (RenderingServerTypes::SurfaceCacheChange *prev = deferred_adds.getptr(source)) {
-					change.changes |= prev->changes;
-					if (change.surface_sides.is_empty()) {
-						change.surface_sides = prev->surface_sides;
-						change.surface_opaque = prev->surface_opaque;
-						change.surface_materials = prev->surface_materials;
-						change.print_scale = prev->print_scale;
-						change.print_offset = prev->print_offset;
-					}
-					*prev = change;
-				} else {
-					deferred_adds.insert(source, change);
-				}
-				continue;
-			}
-
-			// Если на объекте уже висит отложенный REPLACE, обновляем его трансформ, не теряя метаданных замены.
-			if (RenderingServerTypes::SurfaceCacheChange *pending_replace = deferred_adds.getptr(source)) {
-				pending_replace->transform = change.transform;
-				pending_replace->bounds = change.bounds;
-				pending_replace->changes |= change.changes;
-				if (!change.surface_sides.is_empty()) {
-					pending_replace->surface_sides = change.surface_sides;
-					pending_replace->surface_opaque = change.surface_opaque;
-					pending_replace->surface_materials = change.surface_materials;
-					pending_replace->print_scale = change.print_scale;
-					pending_replace->print_offset = change.print_offset;
-				}
-			}
-
-			// MOVE_OR_POSE всегда применяется в текущем кадре — даже если объект стоит в очереди RECAPTURE.
-			bool moved_or_posed = false;
-			if (!state.transform.is_equal_approx(change.transform)) {
-				moved_builder.add(state.transform, change.transform, change.bounds);
-				change_tracker.note(source, state.bounds.merge(change.bounds));
-				state.transform = change.transform;
-				state.bounds = change.bounds;
-				state.geometry_dirty = true;
-				acceleration.queue_update(source);
-				geometry_changed = true;
-				moved_or_posed = true;
-			} else if (state.bounds != change.bounds) {
-				change_tracker.note(source, state.bounds.merge(change.bounds));
-				state.bounds = change.bounds;
-			}
-			const uint32_t bits = change.changes;
-			if ((bits & RenderingServerTypes::SURFACE_CACHE_DIRTY_POSE) != 0) {
-				state.geometry_dirty = true;
-				state.pose_dirty = true;
-				acceleration.queue_update(source);
-				geometry_changed = true;
-				if (!moved_or_posed) {
-					change_tracker.note(source, state.bounds);
-				}
-				moved_or_posed = true;
-			}
-			if (moved_or_posed) {
-				mark_dirty(&state);
-			}
-
-			// Если на CPU сменился класс прозрачности материала (например, opaque <-> glass/cutout),
-			// применяем его к TLAS сразу, не дожидаясь 2 кадров async readback.
-			if (change.surface_opaque.size() == int(state.shared->surfaces.size()) && change.surface_opaque != state.cpu_opaque) {
-				bool lost_opacity = false;
-				for (int s = 0; s < change.surface_opaque.size(); ++s) {
-					if (s < state.opaque.size() && state.opaque[s] == 1 && change.surface_opaque[s] == 0) {
-						lost_opacity = true;
-					}
-				}
-				state.cpu_opaque = change.surface_opaque;
-				if (state.opaque != change.surface_opaque) {
-					state.opaque = change.surface_opaque;
-					acceleration.queue_update(source);
-					geometry_changed = true;
-					if (lost_opacity) {
-						change_tracker.note(source, state.bounds);
-					}
-				}
-			}
-
-			if (state.tlas_mask != change.tlas_mask) {
-				state.tlas_mask = change.tlas_mask;
-				acceleration.queue_update(source);
-				geometry_changed = true;
-			}
-			if (!change.surface_materials.is_empty() && change.surface_materials.size() == int(state.shared->surfaces.size())) {
-				state.materials = change.surface_materials;
-				state.print_scale = change.print_scale;
-				state.print_offset = change.print_offset;
-				state.tex_dirty = true;
-			}
-			const bool material_dirty = (bits & RenderingServerTypes::SURFACE_CACHE_DIRTY_MATERIAL) != 0 || state.capture_serial == 0 || state.capture_dirty;
-			if (material_dirty && !deferred_adds.has(source)) {
-				state.tex_dirty = true;
-				if (state.deformed || frame == 0) {
-					state.capture_dirty = true;
-					mark_dirty(&state);
-				} else {
-					deferred_recaptures.insert(source);
-				}
-			}
-		} else {
-			if (RenderingServerTypes::SurfaceCacheChange *prev = deferred_adds.getptr(source)) {
-				change.changes |= prev->changes;
-				if (change.surface_sides.is_empty()) {
-					change.surface_sides = prev->surface_sides;
-					change.surface_opaque = prev->surface_opaque;
-					change.surface_materials = prev->surface_materials;
-					change.print_scale = prev->print_scale;
-					change.print_offset = prev->print_offset;
-				}
-				*prev = change;
-			} else {
-				deferred_adds.insert(source, change);
-			}
-		}
+	HashSet<RID> dirty_sources;
+	poll_scene(dirty_sources);
+	LocalVector<RID> selected;
+	if (!pending_geometry.is_empty() || !deferred_recaptures.is_empty()) {
+		ScopeTimer timer(counters.queue_selection_ms);
+		select_recaptures(dirty_sources);
+		selected = select_geometry();
 	}
-
-	// 2. Детерминированный отбор ADD/REPLACE по приоритетам и объёму геометрии.
-	const bool is_startup = (frame == 0);
-	LocalVector<RenderingServerTypes::SurfaceCacheChange> selected_adds;
-	if (!deferred_adds.is_empty()) {
-		LocalVector<DeterministicOrder> add_order;
-		add_order.reserve(deferred_adds.size());
-		for (const KeyValue<RID, RenderingServerTypes::SurfaceCacheChange> &entry : deferred_adds) {
-			const RenderingServerTypes::SurfaceCacheChange &change = entry.value;
-			const int tris = triangle_count(change.base);
-			int tier = 2;
-			if (is_startup) {
-				if (light_store.has_emitter_instance(change.instance)) {
-					tier = 0;
-				} else if ((bounds_area(change.bounds) >= SHELL_MIN_AREA || bounds_max_extent(change.bounds) >= SHELL_MIN_EXTENT) && tris <= SHELL_MAX_TRIANGLES) {
-					tier = 1;
-				}
-			}
-			const bool by_distance = has_view && (!is_startup || tier >= 2);
-			add_order.push_back(make_order(entry.key, change.bounds, tier, by_distance, view_origin, tris));
-		}
-		add_order.sort();
-
-		const int tri_budget = is_startup ? STARTUP_PREPARE_TRIANGLES : UPDATE_PREPARE_TRIANGLES;
-		const int mesh_budget = is_startup ? STARTUP_PREPARE_MESHES : UPDATE_PREPARE_MESHES;
-		const int cap_budget = is_startup ? STARTUP_CAPTURE_LIMIT : UPDATE_ADD_CAPTURE_LIMIT;
-		int added = 0;
-		int unique_meshes = 0;
-		int unique_tris = 0;
-		HashSet<String> planned_keys;
-
-		for (const DeterministicOrder &entry : add_order) {
-			const RenderingServerTypes::SurfaceCacheChange &change = deferred_adds[entry.source];
-			const String key = geometry_key(change);
-			const bool prepares = !geometries.has(key) && !unsupported_geometries.has(key) && !planned_keys.has(key);
-			const bool mandatory_shell = is_startup && (entry.tier == 0 || (entry.tier == 1 && unique_tris + entry.triangles <= STARTUP_PREPARE_TRIANGLES * 2));
-			if (!mandatory_shell) {
-				if (added >= cap_budget) {
-					continue;
-				}
-				if (added > 0 && prepares && (unique_meshes >= mesh_budget || unique_tris + entry.triangles > tri_budget)) {
-					continue;
-				}
-			}
-			++added;
-			if (prepares) {
-				planned_keys.insert(key);
-				++unique_meshes;
-				unique_tris += entry.triangles;
-			}
-			selected_adds.push_back(change);
-		}
-		for (const RenderingServerTypes::SurfaceCacheChange &change : selected_adds) {
-			deferred_adds.erase(change.instance);
-		}
-	}
-
-	// 3. Детерминированный отбор RECAPTURE из отдельной очереди (не мешает MOVE_OR_POSE).
-	if (!deferred_recaptures.is_empty()) {
-		LocalVector<DeterministicOrder> rec_order;
-		rec_order.reserve(deferred_recaptures.size());
-		LocalVector<RID> stale;
-		for (RID source : deferred_recaptures) {
-			Instance **found = instances.getptr(source);
-			if (!found) {
-				stale.push_back(source);
-				continue;
-			}
-			const Instance &state = **found;
-			rec_order.push_back(make_order(source, state.bounds, 0, has_view, view_origin, state.triangle_count));
-		}
-		for (RID source : stale) {
-			deferred_recaptures.erase(source);
-		}
-		rec_order.sort();
-		const int rec_limit = is_startup ? int(rec_order.size()) : UPDATE_RECAPTURE_LIMIT;
-		const int rec_take = MIN(int(rec_order.size()), rec_limit);
-		for (int i = 0; i < rec_take; ++i) {
-			RID source = rec_order[i].source;
-			deferred_recaptures.erase(source);
-			Instance *state = instances[source];
-			state->capture_dirty = true;
-			mark_dirty(state);
-		}
-	}
-
-	// 4. Читаем данные поверхностей для отобранных ADD/REPLACE и регистрируем их.
-	HashMap<RID, Vector<RenderingServerTypes::SurfaceData>> sources;
-	if (!selected_adds.is_empty()) {
-		RenderingServer *server = RenderingServer::get_singleton();
-		for (const RenderingServerTypes::SurfaceCacheChange &change : selected_adds) {
-			const String key = geometry_key(change);
-			if (sources.has(change.base) || geometries.has(key) || unsupported_geometries.has(key)) {
-				continue;
-			}
-			ScopeTimer read_timer(counters.mesh_read_ms);
-			ScopeTimer layout_timer(counters.layouts_ms);
-			Vector<RenderingServerTypes::SurfaceData> &surfaces = sources[change.base];
-			for (int surface = 0; surface < server->mesh_get_surface_count(change.base); ++surface) {
-				surfaces.push_back(RendererRD::MeshStorage::get_singleton()->mesh_get_surface(change.base, surface, false));
-			}
-		}
-		for (const RenderingServerTypes::SurfaceCacheChange &change : selected_adds) {
-			RID source = change.instance;
-			if (instances.has(source)) {
-				Instance &old_state = *instances[source];
-				change_tracker.note(source, old_state.bounds.merge(change.bounds));
-				remove_instance(source);
-				geometry_changed = true;
-			}
-			AddResult added = add_instance(change, sources);
-			if (added == ADD_FAILED) {
-				return;
-			}
-			if (added == ADD_SKIPPED) {
-				continue;
-			}
-			geometry_changed = true;
-			mark_dirty(instances[source]);
-		}
+	if (!install_geometry(selected, dirty_sources)) {
+		return;
 	}
 
 	if (instances.is_empty()) {
 		RenderingServer::get_singleton()->scenario_set_surface_cache_buffers(scenario, TypedArray<RID>());
+		if (acceleration.is_valid()) {
+			gather->call("release_views");
+		}
+		material_capture.free_resources(device);
 		acceleration.clear(device);
 		world_starting = false;
 		return;
 	}
+	// Разрешаем RID в указатели только после всех удалений и замен этого кадра.
+	LocalVector<Instance *> dirty;
+	dirty.reserve(dirty_sources.size());
+	for (RID source : dirty_sources) {
+		if (Instance **state = instances.getptr(source)) {
+			dirty.push_back(*state);
+		}
+	}
+	update_resources(dirty);
+}
+
+void SurfaceCacheWorldRD::update_resources(const LocalVector<Instance *> &dirty) {
 	if (!ensure_capacity()) {
 		return;
 	}
-	upload_pending_geometry_attrs();
+	const uint64_t upload_started = OS::get_singleton()->get_ticks_usec();
+	upload_pending_geometry_attrs(dirty);
 	const uint32_t world_milliseconds = uint32_t(uint64_t(world_seconds * 1000.0));
 	device->buffer_update(buffers[WORLD_EVENTS], 0, sizeof(world_milliseconds), &world_milliseconds);
 	mark("SurfaceCache update begin", true);
 	write_surfaces_batch(dirty);
 	clear_capture_flags_batch(dirty);
 	for (Instance *state : dirty) {
-		if (state->tex_dirty || state->capture_dirty) {
+		if (state->capture_dirty) {
 			update_instance_textures(*state);
 		}
 	}
 	if (!ensure_texture_table_ready()) {
 		return;
 	}
+	counters.surface_upload_ms += milliseconds(upload_started);
 	for (Instance *state : dirty) {
-		if (state->geometry_dirty) {
-			update_geometry(*state);
+		if (state->pose_dirty) {
+			update_pose(*state);
 		}
 		if (state->capture_dirty) {
 			capture_material(*state);
@@ -637,17 +267,21 @@ void SurfaceCacheWorldRD::update_world() {
 		}
 	}
 	material_capture.free_if_idle(device, frame);
-	if (opacity_requested && !opacity_pending) {
+	if (!queued_opacity.is_empty() && !opacity_pending) {
 		request_opacity();
 	}
 	mark("SurfaceCache capture end");
-	if (geometry_changed || !acceleration.is_valid() || acceleration.has_pending_updates()) {
+	if (!acceleration.is_valid() || acceleration.has_pending_updates()) {
 		if (!acceleration.rebuild(device, &SurfaceCacheWorldRD::resolve_tlas_instance, this, counters.tlas_ms, counters.tlas_builds, counters.tlas_refits)) {
 			fail("Surface Cache TLAS update failed");
 			return;
 		}
 	}
 	mark("SurfaceCache tlas end", true);
+	publish_world_changes(world_milliseconds);
+}
+
+void SurfaceCacheWorldRD::publish_world_changes(uint32_t world_milliseconds) {
 	if (light_store.sync_emitters(&SurfaceCacheWorldRD::resolve_emitter, this) && frame > 0) {
 		emission_change_pending = true;
 	}
@@ -664,29 +298,20 @@ void SurfaceCacheWorldRD::update_world() {
 	}
 	RenderingServer::get_singleton()->scenario_set_surface_cache_buffers(scenario, world_hash->call("engine_buffers"));
 	const bool objects_changed = change_tracker.has_pending();
-	if (!write_changes()) {
-		return;
+	{
+		ScopeTimer timer(counters.change_upload_ms);
+		if (!write_changes() || !write_moved_groups()) {
+			return;
+		}
 	}
-	if (!write_moved_groups()) {
-		return;
-	}
-	world_starting = (frame == 0 && !deferred_adds.is_empty());
+	world_starting = (frame == 0 && !pending_geometry.is_empty());
 	TypedArray<PackedByteArray> light_changes;
 	bool sun_or_sky_changed = false;
 	light_store.consume_changes(light_changes, sun_or_sky_changed);
 	world_hash->call("note_changes", objects_changed, light_changes, sun_or_sky_changed, world_starting);
-	if (frame > 0 || deferred_adds.is_empty()) {
+	if (frame > 0 || pending_geometry.is_empty()) {
 		++frame;
 	}
-}
-
-int SurfaceCacheWorldRD::triangle_count(RID p_base) const {
-	RendererRD::MeshStorage *storage = RendererRD::MeshStorage::get_singleton();
-	int corners = 0;
-	for (int surface = 0; surface < storage->mesh_get_surface_count(p_base); ++surface) {
-		corners += storage->mesh_surface_get_vertices_drawn_count(storage->mesh_get_surface(p_base, uint32_t(surface)));
-	}
-	return corners / 3;
 }
 
 String SurfaceCacheWorldRD::render_view(RenderData *data) {
@@ -704,14 +329,18 @@ String SurfaceCacheWorldRD::render_view(RenderData *data) {
 	String suffix = " " + itos(int64_t(view->get_instance_id()));
 	mark("SurfaceCache gather begin" + suffix, true);
 	uint64_t start = OS::get_singleton()->get_ticks_usec();
-	TypedArray<RID> scene;
-	for (Buffer buffer : { SURFACES, MATERIALS, LIGHTS }) {
-		scene.push_back(buffers[buffer]);
+	Dictionary scene;
+	for (Buffer buffer : { SURFACES, MATERIALS, LIGHTS, WORLD_EVENTS, CHANGES, MOVED_GROUPS }) {
+		scene[buffer_names[buffer]] = buffers[buffer];
 	}
-	Vector2 taa_jitter;
-	if (const RenderSceneDataRD *scene_data = Object::cast_to<RenderSceneDataRD>(data->get_render_scene_data())) {
-		taa_jitter = scene_data->taa_jitter;
-	}
+	scene["tlas"] = acceleration.get_tlas();
+	Dictionary frame_data;
+	frame_data["moved_counts"] = frame_moved_counts;
+	frame_data["light_count"] = light_store.total_count();
+	frame_data["emitter_count"] = light_store.emitter_count();
+	frame_data["seconds"] = RSG::rasterizer->get_frame_delta_time();
+	frame_data["world_starting"] = world_starting;
+	frame_data["scene_bytes"] = scene_buffer_bytes + geometry_buffer_bytes + material_capture.allocated_bytes();
 	String gather_error;
 	Dictionary mirror_resources;
 	mirror_resources["surface_textures"] = buffers[SURFACE_TEXTURES];
@@ -720,13 +349,15 @@ String SurfaceCacheWorldRD::render_view(RenderData *data) {
 	mirror_resources["sampler"] = linear_repeat_sampler;
 	mirror_resources["textures"] = mirror_tex_rids;
 	mirror_resources["version"] = int64_t(mirror_tex_version);
-	Variant texture = call_script(gather.ptr(), SNAME("render"), gather_error, data, profile, scene, acceleration.get_tlas(), buffers[WORLD_EVENTS], buffers[CHANGES], buffers[MOVED_GROUPS], frame_moved_counts, light_store.total_count(), light_store.emitter_count(), RSG::rasterizer->get_frame_delta_time(), taa_jitter, world_starting, mirror_resources);
+	Variant texture = call_script(gather.ptr(), SNAME("render_view"), gather_error, data, profile, scene, frame_data, mirror_resources);
 	counters.gather_ms += milliseconds(start);
 	view_resource_ms = double(gather->get("resource_ms"));
+	const uint64_t view_bytes = uint64_t(gather->get("resource_bytes"));
 	{
 		MutexLock lock(state_mutex);
 		snapshot.counters.gather_ms = counters.gather_ms;
 		snapshot.view_resource_ms = view_resource_ms;
+		snapshot.gather_bytes = view_bytes;
 	}
 	mark("SurfaceCache gather end" + suffix, true);
 	if (gather_error.is_empty()) {
@@ -818,11 +449,15 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 		TypedArray<PackedByteArray> tri_index_data = prepared["tri_index_data"];
 		PackedByteArray sample_uvs = prepared["sample_uvs"];
 		Array layout_surfaces = layout["surfaces"];
+		geometry->buffer_bytes = uint64_t(prepared["capture_mesh_bytes"]) + MAX(16, int(sample_uvs.size()));
 		for (int i = 0; i < vertex_data.size(); ++i) {
 			const Dictionary surf_info = layout_surfaces[i];
 			const int index_size = surf_info["index_size"];
 			const int tri_count = int(PackedByteArray(index_data[i]).size() / (3 * index_size));
-			const int vert_count = int(PackedByteArray(vertex_data[i]).size() / 12);
+			const PackedByteArray vertices = vertex_data[i];
+			const int vert_count = int(vertices.size() / 12);
+			geometry->vertex_bytes += vertices.size();
+			geometry->buffer_bytes += vertices.size() + PackedByteArray(index_data[i]).size();
 			Geometry::Surface gs;
 			gs.triangles = tri_count;
 			gs.vertices = vert_count;
@@ -840,40 +475,21 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 		geometry->indices = index_buffers(index_data, *geometry);
 		geometry->blas = build_blas(geometry->vertices, *geometry);
 		if (!geometry->blas.is_valid()) {
-			for (const Geometry::Surface &gs : geometry->surfaces) {
-				if (gs.attr_offset >= 0) {
-					attr_ranges.release(gs.attr_offset, MAX(1, gs.vertices));
-				}
-				if (gs.index_offset >= 0) {
-					index_ranges.release(gs.index_offset, MAX(3, gs.triangles * 3));
-				}
-			}
-			if (geometry->sample_uv_buffer.is_valid()) {
-				device->free_rid(geometry->sample_uv_buffer);
-			}
-			for (RID rid : geometry->vertices) {
-				device->free_rid(rid);
-			}
-			for (RID rid : geometry->indices) {
-				device->free_rid(rid);
-			}
-			memdelete(geometry);
+			release_geometry(geometry);
 			return ADD_FAILED;
 		}
-		capture_dimensions = capture_dimensions.max(geometry->size);
+		geometry_buffer_bytes += geometry->buffer_bytes;
 		geometries.insert(key, geometry);
 	}
 	Geometry &geometry = *geometries[key];
 	++geometry.references;
 	Instance *state = memnew(Instance);
-	state->generation = ++next_generation;
 	state->mesh_revision = change.mesh_revision;
 	state->sides = change.surface_sides;
 	state->materials = change.surface_materials;
 	state->print_scale = change.print_scale;
 	state->print_offset = change.print_offset;
 	state->tlas_mask = change.tlas_mask;
-	state->tex_dirty = true;
 	if (change.surface_opaque.size() == int(geometry.surfaces.size())) {
 		// Проставляем FORCE_OPAQUE_BIT сразу на старте для явно непрозрачных материалов, без ожидания async readback.
 		state->cpu_opaque = change.surface_opaque;
@@ -885,6 +501,7 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 	state->transform = change.transform;
 	state->shared = &geometry;
 	state->deformed = change.deformed;
+	state->pose_dirty = change.deformed;
 	if (change.deformed) {
 		state->vertices = copy_vertex_buffers(geometry);
 		state->blas = build_blas(state->vertices, geometry, false);
@@ -898,6 +515,7 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 			}
 			return ADD_FAILED;
 		}
+		geometry_buffer_bytes += geometry.vertex_bytes;
 	}
 	state->first_surface = surface_ranges.allocate(geometry.surfaces.size());
 	for (const Geometry::Surface &surface : geometry.surfaces) {
@@ -923,6 +541,10 @@ bool SurfaceCacheWorldRD::ensure_capacity() {
 	ScopeTimer timer(counters.capacity_ms);
 	uint32_t sizes[BUFFER_COUNT];
 	required_sizes(sizes);
+	capture_dimensions = Vector2i();
+	for (const KeyValue<String, Geometry *> &entry : geometries) {
+		capture_dimensions = capture_dimensions.max(entry.value->size);
+	}
 	uint64_t capture_bytes = MaterialCapture::estimated_bytes(capture_dimensions);
 	uint64_t requested = capture_bytes;
 	for (uint32_t size : sizes) {
@@ -969,10 +591,9 @@ bool SurfaceCacheWorldRD::ensure_capacity() {
 			++mirror_tex_version;
 		}
 	}
-	world_hash_buffer_bytes = uint64_t(MAX(int64_t(world_hash->call("buffer_bytes")), int64_t(0)));
-	buffer_memory_bytes = world_hash_buffer_bytes;
+	scene_buffer_bytes = 0;
 	for (uint32_t size : capacities) {
-		buffer_memory_bytes += size;
+		scene_buffer_bytes += size;
 	}
 	capacity_dirty = false;
 	return true;
@@ -997,13 +618,9 @@ void SurfaceCacheWorldRD::required_sizes(uint32_t *r_sizes) const {
 	memcpy(r_sizes, sizes, sizeof(sizes));
 }
 
-void SurfaceCacheWorldRD::update_geometry(Instance &state) {
+void SurfaceCacheWorldRD::update_pose(Instance &state) {
 	ScopeTimer timer(counters.geometry_ms);
 	++counters.geometry_updates;
-	state.geometry_dirty = false;
-	if (!state.deformed || !state.pose_dirty) {
-		return;
-	}
 	Geometry &geometry = *state.shared;
 	for (uint32_t surface = 0; surface < geometry.surfaces.size(); ++surface) {
 		Dictionary pose = RenderingServer::get_singleton()->instance_get_deformed_surface(state.source, surface);
@@ -1096,9 +713,10 @@ void SurfaceCacheWorldRD::clear_capture_flags_batch(const LocalVector<Instance *
 	device->buffer_clear(buffers[SURFACE_FLAGS], uint32_t(cur_start) * 4u, uint32_t(cur_end - cur_start) * 4u);
 }
 
-void SurfaceCacheWorldRD::upload_pending_geometry_attrs() {
-	for (KeyValue<String, Geometry *> &entry : geometries) {
-		Geometry *geo = entry.value;
+void SurfaceCacheWorldRD::upload_pending_geometry_attrs(const LocalVector<Instance *> &p_dirty) {
+	ScopeTimer timer(counters.attribute_upload_ms);
+	for (Instance *state : p_dirty) {
+		Geometry *geo = state->shared;
 		if (geo->attrs_uploaded) {
 			continue;
 		}
@@ -1136,7 +754,7 @@ uint32_t SurfaceCacheWorldRD::acquire_texture(RID p_tex_rid, bool p_srgb) {
 		texture_slots[*existing].ref_count++;
 		return *existing;
 	}
-	for (uint32_t i = 1; i < MAX_SURFACE_TEXTURES; ++i) {
+	for (uint32_t i = 1; i < texture_slots.size(); ++i) {
 		if (texture_slots[i].ref_count == 0) {
 			texture_slots[i].rd_texture = rd_tex;
 			texture_slots[i].ref_count = 1;
@@ -1149,7 +767,7 @@ uint32_t SurfaceCacheWorldRD::acquire_texture(RID p_tex_rid, bool p_srgb) {
 }
 
 void SurfaceCacheWorldRD::release_texture(uint32_t p_slot) {
-	if (p_slot == 0u || p_slot >= MAX_SURFACE_TEXTURES) {
+	if (p_slot == 0u || p_slot >= texture_slots.size()) {
 		return;
 	}
 	TextureSlot &slot = texture_slots[p_slot];
@@ -1289,12 +907,11 @@ void SurfaceCacheWorldRD::update_instance_textures(Instance &r_state) {
 	}
 
 	device->buffer_update(buffers[SURFACE_TEXTURES], uint32_t(r_state.first_surface) * SURFACE_TEXTURE_BYTES, uint32_t(count) * SURFACE_TEXTURE_BYTES, uploads.ptr());
-	r_state.tex_dirty = false;
 }
 
 bool SurfaceCacheWorldRD::ensure_texture_table_ready() {
 	bool invalid_found = false;
-	for (uint32_t i = 1; i < MAX_SURFACE_TEXTURES; ++i) {
+	for (uint32_t i = 1; i < texture_slots.size(); ++i) {
 		TextureSlot &slot = texture_slots[i];
 		if (slot.ref_count > 0 && !device->texture_is_valid(slot.rd_texture)) {
 			rd_tex_to_slot.erase(slot.rd_texture);
@@ -1310,13 +927,13 @@ bool SurfaceCacheWorldRD::ensure_texture_table_ready() {
 	}
 	material_tex_set = RID();
 
-	mirror_tex_rids.resize(MAX_SURFACE_TEXTURES);
+	mirror_tex_rids.resize(texture_slots.size());
 	RD::Uniform u_buf = uniform(0, RD::UNIFORM_TYPE_STORAGE_BUFFER, buffers[SURFACE_TEXTURES]);
 	RD::Uniform u_samp = uniform(1, RD::UNIFORM_TYPE_SAMPLER, linear_repeat_sampler);
 	RD::Uniform u_tex;
 	u_tex.binding = 2;
 	u_tex.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-	for (uint32_t i = 0; i < MAX_SURFACE_TEXTURES; ++i) {
+	for (uint32_t i = 0; i < texture_slots.size(); ++i) {
 		RID tid = texture_slots[i].rd_texture.is_valid() ? texture_slots[i].rd_texture : dummy_white_tex;
 		u_tex.append_id(tid);
 		mirror_tex_rids[i] = tid;
@@ -1346,14 +963,10 @@ void SurfaceCacheWorldRD::capture_material(Instance &state) {
 	const int surface_count = int(geometry.surfaces.size());
 	material_capture.run(device, kernels[MATERIAL], state.source, state.chart, buffers[MATERIALS], buffers[WORLD_EVENTS], buffers[SURFACE_FLAGS],
 			geometry.sample_uv_buffer, material_tex_set,
-			state.first_surface, surface_count, geometry.columns, geometry.square, geometry.size, frame, counters.capture_draw_ms, false);
+			state.first_surface, surface_count, geometry.columns, geometry.square, geometry.size, frame, counters.capture_draw_ms);
 	state.capture_dirty = false;
 	state.capture_serial = ++capture_serial;
-	Array pending;
-	pending.push_back(state.source);
-	pending.push_back(state.generation);
-	opacity_states.push_back(pending);
-	opacity_requested = true;
+	queued_opacity.insert(state.source, state.capture_serial);
 	counters.captures_ms += milliseconds(start);
 }
 
@@ -1387,62 +1000,62 @@ bool SurfaceCacheWorldRD::resolve_emitter(const void *p_ctx, RID p_instance, int
 	return true;
 }
 
-void SurfaceCacheWorldRD::request_opacity() {
-	opacity_requested = false;
-	opacity_pending = true;
-	Callable callback = callable_mp(this, &SurfaceCacheWorldRD::receive_opacity).bind(capture_serial, opacity_states);
-	if (device->buffer_get_data_async(buffers[SURFACE_FLAGS], callback, 0, capacities[SURFACE_FLAGS]) != OK) {
-		fail("Cannot read Surface Cache surface opacity asynchronously");
+void SurfaceCacheWorldRD::apply_opacity(Instance &state, const PackedByteArray &opaque) {
+	if (state.opaque == opaque) {
+		return;
 	}
-	opacity_states = Array();
+	for (int surface = 0; surface < MIN(state.opaque.size(), opaque.size()); ++surface) {
+		if (state.opaque[surface] && !opaque[surface]) {
+			change_tracker.note(state.source, state.bounds);
+			break;
+		}
+	}
+	state.opaque = opaque;
+	acceleration.queue_update(state.source);
 }
 
-void SurfaceCacheWorldRD::receive_opacity(const PackedByteArray &data, uint64_t serial, const Array &states) {
+void SurfaceCacheWorldRD::request_opacity() {
+	opacity_pending = true;
+	in_flight_opacity = std::move(queued_opacity);
+	if (device->buffer_get_data_async(buffers[SURFACE_FLAGS], callable_mp(this, &SurfaceCacheWorldRD::receive_opacity), 0, capacities[SURFACE_FLAGS]) != OK) {
+		opacity_pending = false;
+		in_flight_opacity.clear();
+		fail("Cannot read Surface Cache surface opacity asynchronously");
+	}
+}
+
+void SurfaceCacheWorldRD::receive_opacity(const PackedByteArray &data) {
 	opacity_pending = false;
 	if (disposed) {
 		return;
 	}
 	const uint64_t data_bytes = uint64_t(data.size());
-	for (int i = 0; i < states.size(); ++i) {
-		Array entry = states[i];
-		RID source = entry[0];
-		if (!instances.has(source)) {
+	for (const KeyValue<RID, uint64_t> &entry : in_flight_opacity) {
+		const RID source = entry.key;
+		Instance **found = instances.getptr(source);
+		// Номер захвата уникален для всего мира, включая повторное добавление того же RID.
+		if (!found || (*found)->capture_serial != entry.value) {
 			continue;
 		}
-		Instance &state = *instances[source];
-		if (state.generation != uint64_t(entry[1]) || state.capture_serial > serial || state.opacity_serial >= state.capture_serial) {
-			continue;
-		}
+		Instance &state = **found;
 		const int surface_count = int(state.shared->surfaces.size());
 		if (state.first_surface < 0 || uint64_t(state.first_surface + surface_count) * 4 > data_bytes) {
-			opacity_requested = true;
-			Array retry;
-			retry.push_back(source);
-			retry.push_back(state.generation);
-			opacity_states.push_back(retry);
+			queued_opacity.insert(source, state.capture_serial);
 			continue;
 		}
-		state.opacity_serial = state.capture_serial;
 		PackedByteArray opaque;
 		opaque.resize(surface_count);
-		bool lost = false;
 		bool any_emissive = false;
 		for (int surface = 0; surface < opaque.size(); ++surface) {
 			uint32_t flags = 0;
 			memcpy(&flags, data.ptr() + uint64_t(state.first_surface + surface) * 4, 4);
 			opaque.set(surface, (flags & 1u) == 0u);
 			any_emissive |= (flags & 2u) != 0u;
-			lost |= surface < state.opaque.size() && state.opaque[surface] == 1 && opaque[surface] == 0;
 		}
 		state.emissive = any_emissive;
-		if (opaque != state.opaque) {
-			state.opaque = opaque;
-			acceleration.queue_update(source);
-			if (lost) {
-				change_tracker.note(source, state.bounds);
-			}
-		}
+		apply_opacity(state, opaque);
 	}
+	in_flight_opacity.clear();
 }
 
 bool SurfaceCacheWorldRD::write_changes() {
@@ -1491,6 +1104,9 @@ void SurfaceCacheWorldRD::upload_lights() {
 }
 
 void SurfaceCacheWorldRD::remove_instance(RID source) {
+	deferred_recaptures.erase(source);
+	queued_opacity.erase(source);
+	in_flight_opacity.erase(source);
 	Instance *state = instances[source];
 	const int surface_count = int(state->shared->surfaces.size());
 	release_instance_textures(*state);
@@ -1521,6 +1137,9 @@ void SurfaceCacheWorldRD::remove_instance(RID source) {
 	RenderingServer::get_singleton()->instance_set_surface_cache_ids(source, PackedInt32Array());
 	triangle_total -= state->triangle_count;
 	surface_ranges.release(state->first_surface, surface_count);
+	if (state->deformed) {
+		geometry_buffer_bytes -= state->shared->vertex_bytes;
+	}
 	if (state->blas.is_valid()) {
 		device->free_rid(state->blas);
 	}
@@ -1557,26 +1176,31 @@ void SurfaceCacheWorldRD::release_geometry(Geometry *geometry) {
 	for (RID rid : geometry->indices) {
 		device->free_rid(rid);
 	}
-	geometries.erase(geometry->key);
-	memdelete(geometry);
-	capture_dimensions = Vector2i();
-	for (const KeyValue<String, Geometry *> &entry : geometries) {
-		capture_dimensions = capture_dimensions.max(entry.value->size);
+	if (geometries.erase(geometry->key)) {
+		geometry_buffer_bytes -= geometry->buffer_bytes;
 	}
+	memdelete(geometry);
 }
 
 void SurfaceCacheWorldRD::publish_snapshot() {
+	const uint64_t hash_bytes = uint64_t(world_hash->call("buffer_bytes"));
+	const uint64_t view_bytes = uint64_t(gather->get("resource_bytes"));
 	MutexLock lock(state_mutex);
 	snapshot.initialized = initialized;
 	snapshot.instance_count = int(instances.size());
+	snapshot.pending_geometry = pending_geometry.size();
+	snapshot.pending_captures = deferred_recaptures.size();
+	snapshot.pending_opacity = queued_opacity.size() + in_flight_opacity.size();
 	snapshot.surface_extent = surface_ranges.extent;
 	snapshot.triangle_total = triangle_total;
 	snapshot.world_frames = frame;
 	snapshot.active_emitters = light_store.emitter_count();
 	snapshot.cpu_submit_ms = cpu_submit_ms;
-	snapshot.gpu_buffer_bytes = buffer_memory_bytes;
+	snapshot.gpu_buffer_bytes = scene_buffer_bytes + geometry_buffer_bytes + hash_bytes;
 	snapshot.capture_texture_bytes = material_capture.allocated_bytes();
-	snapshot.world_hash_bytes = world_hash_buffer_bytes;
+	snapshot.geometry_bytes = geometry_buffer_bytes;
+	snapshot.world_hash_bytes = hash_bytes;
+	snapshot.gather_bytes = view_bytes;
 	snapshot.view_resource_ms = view_resource_ms;
 	snapshot.counters = counters;
 	for (int i = 0; i < BUFFER_COUNT; ++i) {
@@ -1637,6 +1261,9 @@ Dictionary SurfaceCacheWorldRD::get_metrics() const {
 		return result;
 	}
 	result["instances"] = snapshot.instance_count;
+	result["pending_geometry"] = snapshot.pending_geometry;
+	result["pending_captures"] = snapshot.pending_captures;
+	result["pending_opacity"] = snapshot.pending_opacity;
 	result["surfaces"] = snapshot.surface_extent;
 	result["triangles"] = snapshot.triangle_total;
 	result["world_frames"] = snapshot.world_frames;
@@ -1644,6 +1271,7 @@ Dictionary SurfaceCacheWorldRD::get_metrics() const {
 	result["cpu_submit_ms"] = snapshot.cpu_submit_ms;
 	result["gpu_buffer_bytes"] = snapshot.gpu_buffer_bytes;
 	result["capture_texture_bytes"] = snapshot.capture_texture_bytes;
+	result["tracked_gpu_bytes"] = snapshot.gpu_buffer_bytes + snapshot.capture_texture_bytes + snapshot.gather_bytes;
 	return result;
 }
 
@@ -1677,6 +1305,10 @@ Dictionary SurfaceCacheWorldRD::get_operation_ms() const {
 	result["mesh_prepare"] = snapshot.counters.mesh_prepare_ms;
 	result["blas_create_build"] = snapshot.counters.blas_ms;
 	result["buffer_capacity"] = snapshot.counters.capacity_ms;
+	result["queue_selection"] = snapshot.counters.queue_selection_ms;
+	result["surface_upload"] = snapshot.counters.surface_upload_ms;
+	result["attribute_upload"] = snapshot.counters.attribute_upload_ms;
+	result["change_upload"] = snapshot.counters.change_upload_ms;
 	result["geometry_upload"] = snapshot.counters.geometry_ms;
 	result["view_resources"] = snapshot.view_resource_ms;
 	return result;
@@ -1690,6 +1322,26 @@ Dictionary SurfaceCacheWorldRD::buffer_report() const {
 	}
 	result["capture"] = snapshot.capture_texture_bytes;
 	result["world_hash"] = snapshot.world_hash_bytes;
+	result["geometry"] = snapshot.geometry_bytes;
+	result["gather"] = snapshot.gather_bytes;
+	return result;
+}
+
+Dictionary SurfaceCacheWorldRD::get_probe_instances() const {
+	ERR_FAIL_COND_V(!RenderingServer::get_singleton()->is_on_render_thread(), Dictionary());
+	Dictionary result;
+	for (const KeyValue<RID, Instance *> &entry : instances) {
+		const Instance &state = *entry.value;
+		Dictionary info;
+		info["base"] = state.base;
+		info["transform"] = state.transform;
+		info["first_surface"] = state.first_surface;
+		info["triangles"] = state.triangle_count;
+		info["deformed"] = state.deformed;
+		info["opaque"] = state.opaque;
+		info["emissive"] = state.emissive;
+		result[entry.key] = info;
+	}
 	return result;
 }
 
@@ -1723,8 +1375,10 @@ void SurfaceCacheWorldRD::dispose() {
 	}
 	material_capture.free_resources(device);
 	server->scenario_set_surface_cache_buffers(scenario, TypedArray<RID>());
-	deferred_adds.clear();
+	pending_geometry.clear();
 	deferred_recaptures.clear();
+	queued_opacity.clear();
+	in_flight_opacity.clear();
 	while (!instances.is_empty()) {
 		remove_instance(instances.begin()->key);
 	}
@@ -1755,20 +1409,7 @@ void SurfaceCacheWorldRD::dispose() {
 			kernel.dispose();
 		}
 		acceleration.clear(device);
-		if (dummy.is_valid()) {
-			device->free_rid(dummy);
-			dummy = RID();
-		}
 	}
 	MutexLock lock(state_mutex);
-	snapshot.initialized = false;
-	snapshot.instance_count = 0;
-	snapshot.capture_texture_bytes = 0;
-	for (int i = 0; i < BUFFER_COUNT; ++i) {
-		snapshot.buffers[i] = RID();
-		snapshot.capacities[i] = 0;
-	}
-	snapshot.tlas = RID();
-	snapshot.world_hash.unref();
-	snapshot.gather.unref();
+	snapshot = Snapshot();
 }
