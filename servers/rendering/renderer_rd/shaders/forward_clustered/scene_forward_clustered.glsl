@@ -1183,15 +1183,33 @@ vec3 encode24(vec3 v) {
 #include "sun_room_shell_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(SHADOWS_DISABLED)
-// lestoroer#sun: Evaluate contact per texel before interpolation. A single depth makes the filter jump at cell boundaries.
-float sun_contact_scale(vec3 coord, vec2 pixel_size, float z_range) {
-	vec4 depths = textureGather(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), coord.xy);
-	vec4 distance_m = (depths - coord.z) * z_range;
+// lestoroer#sun
+float sun_contact_weight(vec4 depths, float receiver_depth, float z_range, vec2 weight_x, vec2 weight_y) {
+	vec4 distance_m = (depths - receiver_depth) * z_range;
 	vec4 contact = smoothstep(0.0, 0.002, distance_m) * (1.0 - smoothstep(0.03, 0.12, distance_m));
-	vec2 f = fract(coord.xy / pixel_size - 0.5);
-	vec2 rows = mix(contact.wx, contact.zy, f.x);
-	float coverage = mix(rows.x, rows.y, f.y);
-	return mix(1.0, 0.33, smoothstep(0.0, 0.8, coverage));
+	return dot(contact, weight_x.xyyx * weight_y.yyxx);
+}
+
+float sun_contact_scale(vec3 coord, vec2 pixel_size, float z_range) {
+	// Integrate a sliding 3x3 box. A single bilinear footprint can change the PCF radius
+	// faster than the shadow edge moves, producing bright ridges inside the penumbra.
+	vec2 texel = coord.xy / pixel_size - 0.5;
+	// Center each gather on its intended block so sampler rounding cannot shift it ahead of the weights.
+	vec2 gather_uv = (floor(texel) + 1.0) * pixel_size;
+	vec2 f = fract(texel);
+	vec2 left = vec2(1.0 - f.x, 1.0);
+	vec2 right = vec2(1.0, f.x);
+	vec2 top = vec2(1.0 - f.y, 1.0);
+	vec2 bottom = vec2(1.0, f.y);
+	vec4 tl = textureGatherOffset(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), gather_uv, ivec2(-1, -1));
+	vec4 tr = textureGatherOffset(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), gather_uv, ivec2(1, -1));
+	vec4 bl = textureGatherOffset(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), gather_uv, ivec2(-1, 1));
+	vec4 br = textureGatherOffset(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), gather_uv, ivec2(1, 1));
+	float coverage = sun_contact_weight(tl, coord.z, z_range, left, top) +
+			sun_contact_weight(tr, coord.z, z_range, right, top) +
+			sun_contact_weight(bl, coord.z, z_range, left, bottom) +
+			sun_contact_weight(br, coord.z, z_range, right, bottom);
+	return mix(1.0, 0.35, coverage / 9.0);
 }
 #endif
 
@@ -2543,7 +2561,7 @@ void fragment_shader(in SceneData scene_data) {
 							float radius = directional_lights.data[i].soft_shadow_scale;
 							const float single_sample_radius = 0.15;
 							float depth_spread = 0.0;
-							if (sc_directional_soft_shadow_samples() > 0u) {
+							if (sc_directional_soft_shadow_samples() > 0u && radius >= single_sample_radius) {
 								float z_range = directional_lights.data[i].shadow_z_range[sun_window];
 								radius *= sun_contact_scale(pssm_coord.xyz, pixel_size, z_range);
 								// Keep every comparison on the biased side of the receiver and inside the far plane.
