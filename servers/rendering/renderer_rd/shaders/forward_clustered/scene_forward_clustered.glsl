@@ -1182,6 +1182,19 @@ vec3 encode24(vec3 v) {
 // lestoroer#sun
 #include "sun_room_shell_inc.glsl"
 
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(SHADOWS_DISABLED)
+// lestoroer#sun: Evaluate contact per texel before interpolation. A single depth makes the filter jump at cell boundaries.
+float sun_contact_scale(vec3 coord, vec2 pixel_size, float z_range) {
+	vec4 depths = textureGather(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), coord.xy);
+	vec4 distance_m = (depths - coord.z) * z_range;
+	vec4 contact = smoothstep(0.0, 0.002, distance_m) * (1.0 - smoothstep(0.03, 0.12, distance_m));
+	vec2 f = fract(coord.xy / pixel_size - 0.5);
+	vec2 rows = mix(contact.wx, contact.zy, f.x);
+	float coverage = mix(rows.x, rows.y, f.y);
+	return mix(1.0, 0.33, smoothstep(0.0, 0.8, coverage));
+}
+#endif
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp;
 
@@ -2495,7 +2508,7 @@ void fragment_shader(in SceneData scene_data) {
 					if (directional_lights.data[i].sun_window_count > 0) {
 						vec4 v = vec4(vertex, 1.0);
 						vec4 pssm_coord;
-						float sun_z_range = directional_lights.data[i].shadow_z_range.x;
+						uint sun_window = 0u; // lestoroer#sun
 						bool in_window = true;
 						if (directional_lights.data[i].sun_window_count == 1) {
 							BIAS_FUNC(v, 0)
@@ -2506,19 +2519,18 @@ void fragment_shader(in SceneData scene_data) {
 							if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[0].xy), directional_lights.data[i].sun_window_rects[0].zw))) {
 								BIAS_FUNC(v, 0)
 								pssm_coord = directional_lights.data[i].shadow_matrix1 * v;
-								sun_z_range = directional_lights.data[i].shadow_z_range.x;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[1].xy), directional_lights.data[i].sun_window_rects[1].zw))) {
 								BIAS_FUNC(v, 1)
 								pssm_coord = directional_lights.data[i].shadow_matrix2 * v;
-								sun_z_range = directional_lights.data[i].shadow_z_range.y;
+								sun_window = 1u;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[2].xy), directional_lights.data[i].sun_window_rects[2].zw))) {
 								BIAS_FUNC(v, 2)
 								pssm_coord = directional_lights.data[i].shadow_matrix3 * v;
-								sun_z_range = directional_lights.data[i].shadow_z_range.z;
+								sun_window = 2u;
 							} else if (all(lessThan(abs(first_window_uv - directional_lights.data[i].sun_window_rects[3].xy), directional_lights.data[i].sun_window_rects[3].zw))) {
 								BIAS_FUNC(v, 3)
 								pssm_coord = directional_lights.data[i].shadow_matrix4 * v;
-								sun_z_range = directional_lights.data[i].shadow_z_range.w;
+								sun_window = 3u;
 							} else {
 								in_window = false;
 							}
@@ -2526,20 +2538,24 @@ void fragment_shader(in SceneData scene_data) {
 						if (in_window) {
 							// Дальняя плоскость лежит сразу под кастерами, а получатели могут быть ниже: без подъёма такая точка проиграла бы сравнение с очищенной глубиной и попала в тень.
 							pssm_coord.z = max(pssm_coord.z, 0.00003);
-							vec2 blur_size = scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale;
-							// Контактное сужение радиуса PCF: убирает перехлёст фильтра через тонкие стенки (коробки, полки) при любом повороте,
-							// не трогая мягкость теней от окон и удалённых объектов.
-							if (sc_directional_soft_shadow_samples() > 0) {
-								float center_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_NEAREST_CLAMP), pssm_coord.xy, 0.0).r;
-								float blocker_dist = (center_z - pssm_coord.z) * sun_z_range;
-								if (blocker_dist > 0.0) {
-									blur_size *= clamp(blocker_dist / 0.12, 0.0, 1.0);
-								}
+							// lestoroer#sun
+							vec2 pixel_size = scene_data.directional_shadow_pixel_size;
+							float radius = directional_lights.data[i].soft_shadow_scale;
+							const float single_sample_radius = 0.15;
+							float depth_spread = 0.0;
+							if (sc_directional_soft_shadow_samples() > 0u) {
+								float z_range = directional_lights.data[i].shadow_z_range[sun_window];
+								radius *= sun_contact_scale(pssm_coord.xyz, pixel_size, z_range);
+								// Keep every comparison on the biased side of the receiver and inside the far plane.
+								float bias = directional_lights.data[i].shadow_bias[sun_window];
+								depth_spread = 1.6 * min(min(0.001, bias) / z_range, pssm_coord.z);
+								// Fade out depth offsets before switching to the single comparison.
+								depth_spread *= smoothstep(single_sample_radius, 0.25, radius);
 							}
-							if (sc_directional_soft_shadow_samples() > 0 && all(lessThan(blur_size, scene_data.directional_shadow_pixel_size * 0.15))) {
+							if (sc_directional_soft_shadow_samples() > 0u && radius < single_sample_radius) {
 								shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(pssm_coord.xy, pssm_coord.z, 1.0));
 							} else {
-								shadow = sample_directional_pcf_shadow(directional_shadow_atlas, blur_size, pssm_coord, scene_data.taa_frame_count);
+								shadow = sample_directional_pcf_shadow(directional_shadow_atlas, pixel_size * radius, pssm_coord, scene_data.taa_frame_count, depth_spread);
 							}
 						}
 					} else if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) { //version with soft shadows, more expensive

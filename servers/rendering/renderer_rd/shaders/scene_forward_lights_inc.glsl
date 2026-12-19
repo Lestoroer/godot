@@ -309,7 +309,8 @@ float quick_hash(vec2 pos) {
 	return fract(magic.z * fract(dot(pos, magic.xy)));
 }
 
-half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
+// lestoroer#sun
+half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count, float depth_spread) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
 
@@ -331,14 +332,22 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
 	}
 
+	// lestoroer#sun: Stratify depth across the same PCF taps to soften self-shadow steps without extra samples.
+	float phase = quick_hash(gl_FragCoord.yx + vec2(taa_frame_count * 3.671));
 	float avg = 0.0;
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
-		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy), depth, 1.0));
+		float sample_depth = depth + depth_spread * (fract(phase + float(i) * (5.0 / 16.0)) - 0.5);
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy), sample_depth, 1.0));
 	}
 
 	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
+}
+
+// lestoroer#sun
+half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
+	return sample_directional_pcf_shadow(shadow, shadow_pixel_size, coord, taa_frame_count, 0.0);
 }
 
 half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, float taa_frame_count) {
