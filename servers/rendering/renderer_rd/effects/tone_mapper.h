@@ -100,7 +100,9 @@ private:
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_MIX = (1 << 17),
 		// Fork(Lestoroer): Screen-space highlight outline for Forward Mobile.
 		TONEMAP_MOBILE_FLAG_USE_HIGHLIGHT_OUTLINE = (1 << 18),
-		TONEMAP_MOBILE_ADRENO_BUG = (1 << 19), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
+		// lestoroer#khronos-neutral
+		TONEMAP_MOBILE_FLAG_TONEMAPPER_KHRONOS_NEUTRAL = (1 << 19),
+		TONEMAP_MOBILE_ADRENO_BUG = (1 << 20), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
 	};
 
 	struct TonemapPushConstant {

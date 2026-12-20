@@ -1553,6 +1553,17 @@
 				See [member Environment.tonemap_agx_contrast] for more details.
 			</description>
 		</method>
+		<!-- lestoroer#khronos-neutral -->
+		<method name="environment_set_tonemap_khronos_neutral">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="shadow_correction" type="float" />
+			<param index="2" name="compression_start" type="float" />
+			<param index="3" name="highlight_desaturation" type="float" />
+			<description>
+				Configures [constant ENV_TONE_MAPPER_KHRONOS_NEUTRAL]. See [member Environment.tonemap_khronos_shadow_correction], [member Environment.tonemap_khronos_compression_start] and [member Environment.tonemap_khronos_highlight_desaturation].
+			</description>
+		</method>
 		<method name="environment_set_volumetric_fog">
 			<return type="void" />
 			<param index="0" name="env" type="RID" />
@@ -5883,6 +5894,10 @@
 		</constant>
 		<constant name="ENV_TONE_MAPPER_AGX" value="4" enum="EnvironmentToneMapper">
 			Uses an adjustable film-like tonemapping curve and desaturates bright values for a more realistic appearance. Better than other tonemappers at maintaining the hue of colors as they become brighter. The slowest tonemapping option.
+		</constant>
+		<!-- lestoroer#khronos-neutral -->
+		<constant name="ENV_TONE_MAPPER_KHRONOS_NEUTRAL" value="5" enum="EnvironmentToneMapper">
+			Khronos PBR Neutral for SDR output. Applies a shadow correction, compresses the peak RGB channel and gradually desaturates highlights. The white reference is fixed at [code]1.0[/code].
 		</constant>
 		<constant name="ENV_SSR_ROUGHNESS_QUALITY_DISABLED" value="0" enum="EnvironmentSSRRoughnessQuality">
 			Lowest quality of roughness filter for screen-space reflections. Rough materials will not have blurrier screen-space reflections compared to smooth (non-rough) materials. This is the fastest option.

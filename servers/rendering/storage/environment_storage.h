@@ -31,6 +31,8 @@
 #pragma once
 
 #include "core/templates/rid_owner.h"
+// lestoroer#khronos-neutral
+#include "servers/rendering/khronos_neutral.h"
 #include "servers/rendering/rendering_server_enums.h"
 
 class RendererEnvironmentStorage {
@@ -87,6 +89,8 @@ private:
 		float exposure = 1.0;
 		float white = 1.0;
 		float tonemap_agx_contrast = 1.25; // Default to approximately Blender's AgX contrast
+		// lestoroer#khronos-neutral
+		KhronosNeutralParameters khronos_neutral;
 		float max_value = 1.0;
 
 		// Fog
@@ -231,6 +235,8 @@ public:
 	float environment_get_white(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 	void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast);
 	float environment_get_tonemap_agx_contrast(RID p_env) const;
+	// lestoroer#khronos-neutral
+	void environment_set_tonemap_khronos_neutral(RID p_env, float p_shadow_correction, float p_compression_start, float p_highlight_desaturation);
 	TonemapParameters environment_get_tonemap_parameters(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 
 	// Fog

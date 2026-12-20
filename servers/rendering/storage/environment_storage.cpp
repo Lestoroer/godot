@@ -235,6 +235,8 @@ float RendererEnvironmentStorage::environment_get_white(RID p_env, bool p_limit_
 	// it is at least 1.0 for all tonemappers:
 	if (env->tone_mapper == RSE::ENV_TONE_MAPPER_LINEAR) {
 		return p_output_max_value;
+	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_KHRONOS_NEUTRAL) { // lestoroer#khronos-neutral
+		return 1.0f;
 	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_FILMIC || env->tone_mapper == RSE::ENV_TONE_MAPPER_ACES) {
 		// Filmic and ACES only support SDR; their white is stable regardless
 		// of output_max_value.
@@ -259,6 +261,13 @@ float RendererEnvironmentStorage::environment_get_white(RID p_env, bool p_limit_
 		// parameter, depending on the available dynamic range.
 		return MAX(p_output_max_value, env->white);
 	}
+}
+
+// lestoroer#khronos-neutral
+void RendererEnvironmentStorage::environment_set_tonemap_khronos_neutral(RID p_env, float p_shadow_correction, float p_compression_start, float p_highlight_desaturation) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->khronos_neutral.set(p_shadow_correction, p_compression_start, p_highlight_desaturation);
 }
 
 void RendererEnvironmentStorage::environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast) {
@@ -310,6 +319,10 @@ RendererEnvironmentStorage::TonemapParameters RendererEnvironmentStorage::enviro
 		white *= exposure_bias;
 		float white_tonemapped = (white * (white + A) - B) / (white * (C * white + D) + E);
 		tonemap_parameters.white_tonemapped = white_tonemapped;
+	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_KHRONOS_NEUTRAL) { // lestoroer#khronos-neutral
+		tonemap_parameters.tonemapper_params[0] = env->khronos_neutral.shadow_correction;
+		tonemap_parameters.tonemapper_params[1] = env->khronos_neutral.compression_start;
+		tonemap_parameters.tonemapper_params[2] = env->khronos_neutral.highlight_desaturation;
 	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_AGX) {
 		// Calculate allenwp tonemapping curve parameters on the CPU to improve shader performance.
 		// Source and details: https://allenwp.com/blog/2025/05/29/allenwp-tonemapping-curve/

@@ -32,6 +32,8 @@
 
 #include "core/io/resource.h"
 #include "scene/resources/texture.h"
+// lestoroer#khronos-neutral
+#include "servers/rendering/khronos_neutral.h"
 
 class Sky;
 
@@ -68,6 +70,8 @@ public:
 		TONE_MAPPER_FILMIC,
 		TONE_MAPPER_ACES,
 		TONE_MAPPER_AGX,
+		// lestoroer#khronos-neutral
+		TONE_MAPPER_KHRONOS_NEUTRAL,
 	};
 
 	enum SDFGIYScale {
@@ -118,6 +122,9 @@ private:
 	float tonemap_white = 1.0;
 	float tonemap_agx_white = 16.29; // Default to Blender's AgX white.
 	float tonemap_agx_contrast = 1.25; // Default to approximately Blender's AgX contrast.
+	// lestoroer#khronos-neutral
+	KhronosNeutralParameters khronos_neutral;
+	void _update_khronos_neutral(float p_shadow_correction, float p_compression_start, float p_highlight_desaturation);
 	void _update_tonemap();
 
 	// SSR
@@ -278,6 +285,13 @@ public:
 	float get_tonemap_agx_white() const;
 	void set_tonemap_agx_contrast(float p_agx_contrast);
 	float get_tonemap_agx_contrast() const;
+	// lestoroer#khronos-neutral
+	void set_tonemap_khronos_shadow_correction(float p_shadow_correction);
+	float get_tonemap_khronos_shadow_correction() const;
+	void set_tonemap_khronos_compression_start(float p_compression_start);
+	float get_tonemap_khronos_compression_start() const;
+	void set_tonemap_khronos_highlight_desaturation(float p_highlight_desaturation);
+	float get_tonemap_khronos_highlight_desaturation() const;
 
 	// SSR
 	void set_ssr_enabled(bool p_enabled);
