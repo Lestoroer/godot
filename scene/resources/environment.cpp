@@ -250,6 +250,36 @@ float Environment::get_tonemap_agx_contrast() const {
 	return tonemap_agx_contrast;
 }
 
+// lestoroer#khronos-neutral
+void Environment::_update_khronos_neutral(float p_shadow_correction, float p_compression_start, float p_highlight_desaturation) {
+	khronos_neutral.set(p_shadow_correction, p_compression_start, p_highlight_desaturation);
+	RS::get_singleton()->environment_set_tonemap_khronos_neutral(environment, khronos_neutral.shadow_correction, khronos_neutral.compression_start, khronos_neutral.highlight_desaturation);
+}
+
+void Environment::set_tonemap_khronos_shadow_correction(float p_shadow_correction) {
+	_update_khronos_neutral(p_shadow_correction, khronos_neutral.compression_start, khronos_neutral.highlight_desaturation);
+}
+
+float Environment::get_tonemap_khronos_shadow_correction() const {
+	return khronos_neutral.shadow_correction;
+}
+
+void Environment::set_tonemap_khronos_compression_start(float p_compression_start) {
+	_update_khronos_neutral(khronos_neutral.shadow_correction, p_compression_start, khronos_neutral.highlight_desaturation);
+}
+
+float Environment::get_tonemap_khronos_compression_start() const {
+	return khronos_neutral.compression_start;
+}
+
+void Environment::set_tonemap_khronos_highlight_desaturation(float p_highlight_desaturation) {
+	_update_khronos_neutral(khronos_neutral.shadow_correction, khronos_neutral.compression_start, p_highlight_desaturation);
+}
+
+float Environment::get_tonemap_khronos_highlight_desaturation() const {
+	return khronos_neutral.highlight_desaturation;
+}
+
 void Environment::_update_tonemap() {
 	RS::get_singleton()->environment_set_tonemap(
 			environment,
@@ -1143,8 +1173,16 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		return;
 	}
 
+	// lestoroer#khronos-neutral
+	if (p_property.name == "tonemap_khronos_shadow_correction" || p_property.name == "tonemap_khronos_compression_start" || p_property.name == "tonemap_khronos_highlight_desaturation") {
+		if (tone_mapper != TONE_MAPPER_KHRONOS_NEUTRAL) {
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+		return;
+	}
+
 	if (p_property.name == "tonemap_white") {
-		if (tone_mapper == TONE_MAPPER_LINEAR || tone_mapper == TONE_MAPPER_AGX) {
+		if (tone_mapper == TONE_MAPPER_LINEAR || tone_mapper == TONE_MAPPER_AGX || tone_mapper == TONE_MAPPER_KHRONOS_NEUTRAL) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 		return;
@@ -1309,13 +1347,25 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_tonemap_agx_white"), &Environment::get_tonemap_agx_white);
 	ClassDB::bind_method(D_METHOD("set_tonemap_agx_contrast", "contrast"), &Environment::set_tonemap_agx_contrast);
 	ClassDB::bind_method(D_METHOD("get_tonemap_agx_contrast"), &Environment::get_tonemap_agx_contrast);
+	// lestoroer#khronos-neutral
+	ClassDB::bind_method(D_METHOD("set_tonemap_khronos_shadow_correction", "shadow_correction"), &Environment::set_tonemap_khronos_shadow_correction);
+	ClassDB::bind_method(D_METHOD("get_tonemap_khronos_shadow_correction"), &Environment::get_tonemap_khronos_shadow_correction);
+	ClassDB::bind_method(D_METHOD("set_tonemap_khronos_compression_start", "compression_start"), &Environment::set_tonemap_khronos_compression_start);
+	ClassDB::bind_method(D_METHOD("get_tonemap_khronos_compression_start"), &Environment::get_tonemap_khronos_compression_start);
+	ClassDB::bind_method(D_METHOD("set_tonemap_khronos_highlight_desaturation", "highlight_desaturation"), &Environment::set_tonemap_khronos_highlight_desaturation);
+	ClassDB::bind_method(D_METHOD("get_tonemap_khronos_highlight_desaturation"), &Environment::get_tonemap_khronos_highlight_desaturation);
 
 	ADD_GROUP("Tonemap", "tonemap_");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "tonemap_mode", PROPERTY_HINT_ENUM, "Linear,Reinhard,Filmic,ACES,AgX"), "set_tonemapper", "get_tonemapper");
+	// lestoroer#khronos-neutral
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "tonemap_mode", PROPERTY_HINT_ENUM, "Linear,Reinhard,Filmic,ACES,AgX,Khronos Neutral"), "set_tonemapper", "get_tonemapper");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_exposure", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_tonemap_exposure", "get_tonemap_exposure");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_white", PROPERTY_HINT_RANGE, "1,16,0.01,or_greater"), "set_tonemap_white", "get_tonemap_white");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_agx_white", PROPERTY_HINT_RANGE, "2,16.5,0.01,or_greater"), "set_tonemap_agx_white", "get_tonemap_agx_white");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_agx_contrast", PROPERTY_HINT_RANGE, "1.0,2.0,0.01,or_greater"), "set_tonemap_agx_contrast", "get_tonemap_agx_contrast");
+	// lestoroer#khronos-neutral
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_khronos_shadow_correction", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_tonemap_khronos_shadow_correction", "get_tonemap_khronos_shadow_correction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_khronos_compression_start", PROPERTY_HINT_RANGE, "0.01,0.99,0.01"), "set_tonemap_khronos_compression_start", "get_tonemap_khronos_compression_start");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_khronos_highlight_desaturation", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_tonemap_khronos_highlight_desaturation", "get_tonemap_khronos_highlight_desaturation");
 
 	// SSR
 
@@ -1619,6 +1669,8 @@ void Environment::_bind_methods() {
 	BIND_ENUM_CONSTANT(TONE_MAPPER_FILMIC);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_ACES);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_AGX);
+	// lestoroer#khronos-neutral
+	BIND_ENUM_CONSTANT(TONE_MAPPER_KHRONOS_NEUTRAL);
 
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_ADDITIVE);
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_SCREEN);

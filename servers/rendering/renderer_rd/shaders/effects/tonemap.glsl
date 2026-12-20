@@ -242,6 +242,9 @@ vec3 srgb_to_linear(vec3 color) {
 #define TONEMAPPER_FILMIC 2
 #define TONEMAPPER_ACES 3
 #define TONEMAPPER_AGX 4
+// lestoroer#khronos-neutral
+#define TONEMAPPER_KHRONOS_NEUTRAL 5
+#include "../../../khronos_neutral_inc.glsl"
 
 vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	if (params.tonemapper == TONEMAPPER_LINEAR) {
@@ -258,6 +261,8 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 		return tonemap_filmic(color);
 	} else if (params.tonemapper == TONEMAPPER_ACES) {
 		return tonemap_aces(color);
+	} else if (params.tonemapper == TONEMAPPER_KHRONOS_NEUTRAL) { // lestoroer#khronos-neutral
+		return tonemap_khronos_neutral(color, params.tonemapper_params.xyz);
 	} else { // TONEMAPPER_AGX
 		return tonemap_agx(color);
 	}

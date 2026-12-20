@@ -12,6 +12,7 @@
 - [Лимиты subgroup из GDScript](fork/subgroups.md).
 - [Создание кешированных шейдеров по запросу](fork/shader-cache.md).
 - [Callback POST_TEMPORAL](fork/post-temporal.md).
+- [Тонмаппер Khronos Neutral](fork/khronos-neutral.md).
 - [AO из CompositorEffect](fork/compositor-ao.md).
 - [Собственный локальный свет](fork/local-lights.md).
 - [Солнце по кастерам](fork/sun.md).

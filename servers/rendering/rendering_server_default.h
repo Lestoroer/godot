@@ -884,6 +884,8 @@ public:
 
 	FUNC4(environment_set_tonemap, RID, RSE::EnvironmentToneMapper, float, float)
 	FUNC2(environment_set_tonemap_agx_contrast, RID, float)
+	// lestoroer#khronos-neutral
+	FUNC4(environment_set_tonemap_khronos_neutral, RID, float, float, float)
 
 	FUNC7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 

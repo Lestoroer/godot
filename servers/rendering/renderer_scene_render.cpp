@@ -256,6 +256,11 @@ float RendererSceneRender::environment_get_white(RID p_env, bool p_limit_agx_whi
 	return environment_storage.environment_get_white(p_env, p_limit_agx_white, p_output_max_value);
 }
 
+// lestoroer#khronos-neutral
+void RendererSceneRender::environment_set_tonemap_khronos_neutral(RID p_env, float p_shadow_correction, float p_compression_start, float p_highlight_desaturation) {
+	environment_storage.environment_set_tonemap_khronos_neutral(p_env, p_shadow_correction, p_compression_start, p_highlight_desaturation);
+}
+
 void RendererSceneRender::environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast) {
 	environment_storage.environment_set_tonemap_agx_contrast(p_env, p_agx_contrast);
 }

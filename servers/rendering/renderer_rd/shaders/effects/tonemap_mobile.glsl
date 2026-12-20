@@ -80,6 +80,8 @@ layout(constant_id = 16) const bool glow_mode_replace = false;
 layout(constant_id = 17) const bool glow_mode_mix = false;
 // Fork(Lestoroer)
 layout(constant_id = 18) const bool use_highlight_outline = false;
+// lestoroer#khronos-neutral
+layout(constant_id = 19) const bool tonemapper_khronos_neutral = false;
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -252,6 +254,9 @@ vec3 srgb_to_linear(vec3 color) {
 	return mix(pow((color.rgb + a) * (1.0f / (vec3(1.0f) + a)), vec3(2.4f)), color.rgb * (1.0f / 12.92f), lessThan(color.rgb, vec3(0.04045f)));
 }
 
+// lestoroer#khronos-neutral
+#include "../../../khronos_neutral_inc.glsl"
+
 vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	if (tonemapper_linear) {
 		return color;
@@ -267,6 +272,8 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 		return tonemap_filmic(color);
 	} else if (tonemapper_aces) {
 		return tonemap_aces(color);
+	} else if (tonemapper_khronos_neutral) { // lestoroer#khronos-neutral
+		return tonemap_khronos_neutral(color, params.tonemapper_params.xyz);
 	} else { // tonemapper_agx
 		return tonemap_agx(color);
 	}
