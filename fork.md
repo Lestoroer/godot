@@ -17,4 +17,5 @@
 - [Собственный локальный свет](fork/local-lights.md).
 - [Солнце по кастерам](fork/sun.md).
 - [Наполнитель коробки](fork/bead-filler.md).
+- [Переключение visibility_range по доле высоты экрана](fork/screen-lod.md).
 - [Самостоятельные исправления движка](fork/fixes.md).

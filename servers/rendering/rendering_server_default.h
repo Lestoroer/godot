@@ -982,6 +982,11 @@ public:
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
+	// lestoroer#screen-lod
+	FUNC1(visibility_range_set_screen_height_mode, bool)
+	FUNC0RC(bool, visibility_range_is_screen_height_mode)
+	FUNC1(visibility_range_set_distance_scale, float)
+	FUNC0RC(float, visibility_range_get_distance_scale)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)
 	FUNC2(instance_geometry_set_transparency, RID, float)

@@ -1232,6 +1232,9 @@ public:
 	RendererSceneRender::RenderSDFGIUpdateData sdfgi_update_data;
 
 	uint32_t thread_cull_threshold = 200;
+	// lestoroer#screen-lod
+	bool visibility_range_use_screen_height = false;
+	float visibility_range_distance_scale = 1.0f;
 
 	mutable RID_Owner<Instance, true> instance_owner{ 65536, 4194304 };
 
@@ -1282,6 +1285,11 @@ public:
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
+	// lestoroer#screen-lod
+	virtual void visibility_range_set_screen_height_mode(bool p_enabled) override;
+	virtual bool visibility_range_is_screen_height_mode() const override;
+	virtual void visibility_range_set_distance_scale(float p_scale) override;
+	virtual float visibility_range_get_distance_scale() const override;
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
@@ -1394,12 +1402,15 @@ public:
 		Vector3 camera_position;
 		uint32_t cull_offset;
 		uint32_t cull_count;
+		// lestoroer#screen-lod
+		float metric_scale = 1.0f;
+		bool is_orthogonal = false;
 	};
 
 	void _visibility_cull_threaded(uint32_t p_thread, VisibilityCullData *cull_data);
 	void _visibility_cull(const VisibilityCullData &cull_data, uint64_t p_from, uint64_t p_to);
 	template <bool p_fade_check>
-	_FORCE_INLINE_ int _visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask);
+	_FORCE_INLINE_ int _visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask, float p_metric_scale, bool p_is_orthogonal); // lestoroer#screen-lod
 
 	struct CullData {
 		Cull *cull = nullptr;
@@ -1411,6 +1422,9 @@ public:
 		const RendererSceneOcclusionCull::HZBuffer *occlusion_buffer;
 		const Projection *camera_matrix;
 		uint64_t visibility_viewport_mask;
+		// lestoroer#screen-lod
+		float visibility_range_metric_scale = 1.0f;
+		bool visibility_range_is_orthogonal = false;
 	};
 
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);

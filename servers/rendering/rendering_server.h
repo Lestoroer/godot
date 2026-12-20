@@ -779,6 +779,11 @@ public:
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
+	// lestoroer#screen-lod
+	virtual void visibility_range_set_screen_height_mode(bool p_enabled) = 0;
+	virtual bool visibility_range_is_screen_height_mode() const = 0;
+	virtual void visibility_range_set_distance_scale(float p_scale) = 0;
+	virtual float visibility_range_get_distance_scale() const = 0;
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice) = 0;
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) = 0;
 	virtual void instance_geometry_set_transparency(RID p_instance, float p_transparency) = 0;

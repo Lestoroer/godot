@@ -45,6 +45,7 @@
 #include "editor/doc/editor_help.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_paths.h"
+#include "editor/import/3d/resource_importer_scene.h" // lestoroer#screen-lod
 #include "editor/inspector/editor_resource_preview.h"
 #include "editor/script/script_editor_plugin.h"
 #include "editor/settings/editor_settings.h"
@@ -432,6 +433,13 @@ void EditorFileSystem::_scan_filesystem() {
 						filesystem_settings_version_for_import = l.strip_edges();
 						if (filesystem_settings_version_for_import != ResourceFormatImporter::get_singleton()->get_import_settings_hash()) {
 							revalidate_import_files = true;
+						}
+						// lestoroer#screen-lod: track scene post-import state separately so textures are never revalidated.
+						const String scene_hash_path = EditorPaths::get_singleton()->get_project_settings_dir().path_join("scene_import_settings_hash");
+						Ref<FileAccess> sf = FileAccess::open(scene_hash_path, FileAccess::READ);
+						scene_import_settings_hash = sf.is_valid() ? sf->get_line().strip_edges() : String();
+						if (scene_import_settings_hash != ResourceImporterScene::get_scene_import_settings_hash()) {
+							revalidate_scene_imports = true;
 						}
 					}
 					first = false;
@@ -992,11 +1000,13 @@ bool EditorFileSystem::_update_scan_actions() {
 				if (need_reimport) {
 					// Must reimport.
 					reimports.push_back(full_path);
-					Vector<String> dependencies = _get_dependencies(full_path);
-					for (const String &dep : dependencies) {
-						const String &dependency_path = dep.contains("::") ? dep.get_slice("::", 0) : dep;
-						if (_can_import_file(dep)) {
-							reimports.push_back(dependency_path);
+					if (ia.reimport_dependencies) { // lestoroer#screen-lod
+						Vector<String> dependencies = _get_dependencies(full_path);
+						for (const String &dep : dependencies) {
+							const String &dependency_path = dep.contains("::") ? dep.get_slice("::", 0) : dep;
+							if (_can_import_file(dep)) {
+								reimports.push_back(dependency_path);
+							}
 						}
 					}
 				} else {
@@ -1063,6 +1073,14 @@ bool EditorFileSystem::_update_scan_actions() {
 		//only on first scan this is valid and updated, then settings changed.
 		revalidate_import_files = false;
 		filesystem_settings_version_for_import = ResourceFormatImporter::get_singleton()->get_import_settings_hash();
+		// lestoroer#screen-lod: persist scene post-import state hash alongside filesystem cache.
+		revalidate_scene_imports = false;
+		scene_import_settings_hash = ResourceImporterScene::get_scene_import_settings_hash();
+		const String scene_hash_path = EditorPaths::get_singleton()->get_project_settings_dir().path_join("scene_import_settings_hash");
+		Ref<FileAccess> sf = FileAccess::open(scene_hash_path, FileAccess::WRITE);
+		if (sf.is_valid()) {
+			sf->store_line(scene_import_settings_hash);
+		}
 		_save_filesystem_cache();
 	}
 
@@ -1282,12 +1300,16 @@ void EditorFileSystem::_process_file_system(const ScannedDirectory *p_scan_dir, 
 				// all the destination files still exist without reading the .import file.
 				// If something is different, we will queue a test for reimportation that will check
 				// the md5 of all files and import settings and, if necessary, execute a reimportation.
-				if (_is_test_for_reimport_needed(path, fc->modification_time, mt, fc->import_modification_time, import_mt, fi->import_dest_paths) ||
-						(revalidate_import_files && !ResourceFormatImporter::get_singleton()->are_import_settings_valid(path))) {
+				const bool standard_reimport = _is_test_for_reimport_needed(path, fc->modification_time, mt, fc->import_modification_time, import_mt, fi->import_dest_paths) ||
+						(revalidate_import_files && !ResourceFormatImporter::get_singleton()->are_import_settings_valid(path));
+				const bool scene_script_reimport = !standard_reimport && revalidate_scene_imports &&
+						fc->type == "PackedScene" && !ResourceFormatImporter::get_singleton()->are_import_settings_valid(path); // lestoroer#screen-lod
+				if (standard_reimport || scene_script_reimport) {
 					ItemAction ia;
 					ia.action = ItemAction::ACTION_FILE_TEST_REIMPORT;
 					ia.dir = p_dir;
 					ia.file = fi->file;
+					ia.reimport_dependencies = !scene_script_reimport; // lestoroer#screen-lod
 					scan_actions.push_back(ia);
 				}
 
@@ -2679,6 +2701,7 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 		const String &file = E.key;
 		String base_path = ResourceFormatImporter::get_singleton()->get_import_base_path(file);
 		Vector<String> dest_paths;
+		String import_script_path; // lestoroer#screen-lod
 		ResourceUID::ID uid = uids[file];
 		{
 			Ref<FileAccess> f = FileAccess::open(file + ".import", FileAccess::WRITE);
@@ -2741,6 +2764,9 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 				if (source_file_options[file].has(base)) {
 					v = source_file_options[file][base];
 				}
+				if (importer->get_importer_name() == "scene" && base == "import_script/path" && v.get_type() == Variant::STRING) { // lestoroer#screen-lod
+					import_script_path = v;
+				}
 				String value;
 				VariantWriter::write_to_string(v, value, true);
 				f->store_line(base + "=" + value);
@@ -2755,6 +2781,11 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 			md5s->store_line("source_md5=\"" + FileAccess::get_md5(file) + "\"");
 			if (dest_paths.size()) {
 				md5s->store_line("dest_md5=\"" + FileAccess::get_multiple_md5(dest_paths) + "\"\n");
+			}
+			// lestoroer#screen-lod: record post-import state for scene imports.
+			const String post_import_state = ResourceImporterScene::get_post_import_state(file, import_script_path);
+			if (!post_import_state.is_empty()) {
+				md5s->store_line("import_script_md5=\"" + post_import_state + "\"");
 			}
 		}
 
@@ -3040,6 +3071,13 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		md5s->store_line("source_md5=\"" + FileAccess::get_md5(p_file) + "\"");
 		if (dest_paths.size()) {
 			md5s->store_line("dest_md5=\"" + FileAccess::get_multiple_md5(dest_paths) + "\"\n");
+		}
+		// lestoroer#screen-lod: record post-import state for scene imports.
+		if (importer->get_importer_name() == "scene" && params.has("import_script/path") && params["import_script/path"].get_type() == Variant::STRING) {
+			const String post_import_state = ResourceImporterScene::get_post_import_state(p_file, params["import_script/path"]);
+			if (!post_import_state.is_empty()) {
+				md5s->store_line("import_script_md5=\"" + post_import_state + "\"");
+			}
 		}
 	}
 

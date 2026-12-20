@@ -1699,6 +1699,24 @@ void RendererSceneCull::instance_geometry_set_visibility_range(RID p_instance, f
 	}
 }
 
+// lestoroer#screen-lod
+void RendererSceneCull::visibility_range_set_screen_height_mode(bool p_enabled) {
+	visibility_range_use_screen_height = p_enabled;
+}
+
+bool RendererSceneCull::visibility_range_is_screen_height_mode() const {
+	return visibility_range_use_screen_height;
+}
+
+void RendererSceneCull::visibility_range_set_distance_scale(float p_scale) {
+	ERR_FAIL_COND(!Math::is_finite(p_scale) || p_scale < 0.01f);
+	visibility_range_distance_scale = p_scale;
+}
+
+float RendererSceneCull::visibility_range_get_distance_scale() const {
+	return visibility_range_distance_scale;
+}
+
 void RendererSceneCull::instance_set_visibility_parent(RID p_instance, RID p_parent_instance) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
@@ -3156,7 +3174,7 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 			}
 		}
 
-		int range_check = _visibility_range_check<true>(vd, cull_data.camera_position, cull_data.viewport_mask);
+		int range_check = _visibility_range_check<true>(vd, cull_data.camera_position, cull_data.viewport_mask, cull_data.metric_scale, cull_data.is_orthogonal); // lestoroer#screen-lod
 
 		if (range_check == -1) {
 			idata.flags |= InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
@@ -3179,8 +3197,8 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 }
 
 template <bool p_fade_check>
-int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
-	float dist = p_camera_pos.distance_to(r_vis_data.position);
+int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask, float p_metric_scale, bool p_is_orthogonal) { // lestoroer#screen-lod
+	float dist = p_is_orthogonal ? p_metric_scale : (p_camera_pos.distance_to(r_vis_data.position) * p_metric_scale); // lestoroer#screen-lod
 	const RSE::VisibilityRangeFadeMode &fade_mode = r_vis_data.fade_mode;
 
 	float begin_offset = -r_vis_data.range_begin_margin;
@@ -3268,7 +3286,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
 #define IN_FRUSTUM(f) (cull_data.scenario->instance_aabbs[i].in_frustum(f))
-#define VIS_RANGE_CHECK ((idata.visibility_index == -1) || _visibility_range_check<false>(cull_data.scenario->instance_visibility[idata.visibility_index], cull_data.cam_transform.origin, cull_data.visibility_viewport_mask) == 0)
+#define VIS_RANGE_CHECK ((idata.visibility_index == -1) || _visibility_range_check<false>(cull_data.scenario->instance_visibility[idata.visibility_index], cull_data.cam_transform.origin, cull_data.visibility_viewport_mask, cull_data.visibility_range_metric_scale, cull_data.visibility_range_is_orthogonal) == 0) // lestoroer#screen-lod
 #define VIS_PARENT_CHECK (_visibility_parent_check(cull_data, idata))
 #define VIS_CHECK (visibility_check < 0 ? (visibility_check = (visibility_flags != InstanceData::FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK || (VIS_RANGE_CHECK && VIS_PARENT_CHECK))) : visibility_check)
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
@@ -3664,6 +3682,18 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
+	// lestoroer#screen-lod: В режиме screen-height сравниваем range с вертикальным размером кадра на глубине объекта (с учётом глобального масштаба пресета).
+	float visibility_range_metric_scale = 1.0f;
+	bool visibility_range_is_orthogonal = false;
+	if (visibility_range_use_screen_height) {
+		const float proj_y = Math::abs(p_camera_data->main_projection.columns[1][1]);
+		visibility_range_metric_scale = proj_y > CMP_EPSILON ? (2.0f / proj_y) : 1.0f;
+		visibility_range_is_orthogonal = p_camera_data->is_orthogonal;
+	}
+	if (visibility_range_distance_scale > CMP_EPSILON) {
+		visibility_range_metric_scale /= visibility_range_distance_scale;
+	}
+
 	if (scenario->instance_visibility.get_bin_count() > 0) {
 		if (!scenario->viewport_visibility_masks.has(p_viewport)) {
 			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
@@ -3673,6 +3703,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		visibility_cull_data.scenario = scenario;
 		visibility_cull_data.viewport_mask = scenario->viewport_visibility_masks[p_viewport];
 		visibility_cull_data.camera_position = camera_position;
+		// lestoroer#screen-lod
+		visibility_cull_data.metric_scale = visibility_range_metric_scale;
+		visibility_cull_data.is_orthogonal = visibility_range_is_orthogonal;
 
 		for (int i = scenario->instance_visibility.get_bin_count() - 1; i > 0; i--) { // We skip bin 0
 			visibility_cull_data.cull_offset = scenario->instance_visibility.get_bin_start(i);
@@ -3781,6 +3814,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		cull_data.occlusion_buffer = RendererSceneOcclusionCull::get_singleton()->buffer_get_ptr(p_viewport);
 		cull_data.camera_matrix = &p_camera_data->main_projection;
 		cull_data.visibility_viewport_mask = scenario->viewport_visibility_masks.has(p_viewport) ? scenario->viewport_visibility_masks[p_viewport] : 0;
+		// lestoroer#screen-lod
+		cull_data.visibility_range_metric_scale = visibility_range_metric_scale;
+		cull_data.visibility_range_is_orthogonal = visibility_range_is_orthogonal;
 #ifdef DEBUG_CULL_TIME
 		uint64_t time_from = OS::get_singleton()->get_ticks_usec();
 #endif
@@ -4921,6 +4957,11 @@ RendererSceneCull::RendererSceneCull() {
 	bool tighter_caster_culling = GLOBAL_DEF("rendering/lights_and_shadows/tighter_shadow_caster_culling", true);
 	light_culler->set_caster_culling_active(tighter_caster_culling);
 	light_culler->set_light_culling_active(tighter_caster_culling);
+
+	// lestoroer#screen-lod
+	visibility_range_use_screen_height = GLOBAL_DEF_RST("rendering/mesh_lod/visibility_range/use_screen_height", false);
+	const float configured_distance_scale = float(GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/visibility_range/distance_scale", PROPERTY_HINT_RANGE, "0.1,4.0,0.05"), 1.0));
+	visibility_range_distance_scale = Math::is_finite(configured_distance_scale) ? MAX(0.01f, configured_distance_scale) : 1.0f;
 }
 
 RendererSceneCull::~RendererSceneCull() {

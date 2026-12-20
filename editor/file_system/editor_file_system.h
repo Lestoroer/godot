@@ -163,6 +163,7 @@ class EditorFileSystem : public Node {
 		String file;
 		EditorFileSystemDirectory *new_dir = nullptr;
 		EditorFileSystemDirectory::FileInfo *new_file = nullptr;
+		bool reimport_dependencies = true; // lestoroer#screen-lod
 	};
 
 	struct ScannedDirectory {
@@ -190,6 +191,8 @@ class EditorFileSystem : public Node {
 	float scan_total;
 	String filesystem_settings_version_for_import;
 	bool revalidate_import_files = false;
+	String scene_import_settings_hash; // lestoroer#screen-lod
+	bool revalidate_scene_imports = false; // lestoroer#screen-lod
 	static int nb_files_total;
 
 	void _notify_filesystem_changed();
