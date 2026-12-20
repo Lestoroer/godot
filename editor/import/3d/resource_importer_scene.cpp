@@ -30,12 +30,15 @@
 
 #include "resource_importer_scene.h"
 
+#include "core/config/project_settings.h" // lestoroer#screen-lod
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
+#include "core/io/file_access.h" // lestoroer#screen-lod
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
+#include "core/variant/variant_parser.h" // lestoroer#screen-lod
 #include "editor/editor_interface.h"
 #include "editor/editor_node.h"
 #include "editor/import/3d/scene_import_settings.h"
@@ -286,6 +289,103 @@ String ResourceImporterScene::get_resource_type() const {
 
 int ResourceImporterScene::get_format_version() const {
 	return 1;
+}
+
+String ResourceImporterScene::get_post_import_state(const String &p_source_file, const String &p_script_path) { // lestoroer#screen-lod
+	if (p_script_path.is_empty()) {
+		return String();
+	}
+	String script_path = p_script_path;
+	if (script_path.is_relative_path()) {
+		script_path = p_source_file.get_base_dir().path_join(script_path);
+	}
+	if (!FileAccess::exists(script_path)) {
+		return String();
+	}
+	const bool screen_lod = ProjectSettings::get_singleton() &&
+			ProjectSettings::get_singleton()->has_setting("rendering/mesh_lod/visibility_range/use_screen_height") &&
+			bool(GLOBAL_GET("rendering/mesh_lod/visibility_range/use_screen_height"));
+	return FileAccess::get_md5(script_path) + (screen_lod ? ":1" : ":0");
+}
+
+String ResourceImporterScene::get_scene_import_settings_hash() { // lestoroer#screen-lod
+	const bool screen_lod = ProjectSettings::get_singleton() &&
+			ProjectSettings::get_singleton()->has_setting("rendering/mesh_lod/visibility_range/use_screen_height") &&
+			bool(GLOBAL_GET("rendering/mesh_lod/visibility_range/use_screen_height"));
+	String s = screen_lod ? "screen_lod=1;" : "screen_lod=0;";
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("importer_defaults/scene")) {
+		const Dictionary defaults = GLOBAL_GET("importer_defaults/scene");
+		if (defaults.has("import_script/path") && defaults["import_script/path"].get_type() == Variant::STRING) {
+			const String script_path = defaults["import_script/path"];
+			if (!script_path.is_empty() && FileAccess::exists(script_path)) {
+				s += "import_script_md5=" + FileAccess::get_md5(script_path) + ";";
+			}
+		}
+	}
+	return s.md5_text();
+}
+
+bool ResourceImporterScene::are_import_settings_valid(const String &p_path, const Dictionary &p_meta) const { // lestoroer#screen-lod
+	if (_scene_import_type != "PackedScene") {
+		return true;
+	}
+	Ref<FileAccess> f = FileAccess::open(p_path + ".import", FileAccess::READ);
+	if (f.is_null()) {
+		return true;
+	}
+	VariantParser::StreamFile stream;
+	stream.f = f;
+	String assign;
+	Variant value;
+	VariantParser::Tag next_tag;
+	int lines = 0;
+	String error_text;
+	bool in_params = false;
+	String import_script_path;
+	while (true) {
+		assign = String();
+		next_tag.fields.clear();
+		next_tag.name = String();
+		Error err = VariantParser::parse_tag_assign_eof(&stream, lines, error_text, next_tag, assign, value, nullptr, true);
+		if (err != OK) {
+			break;
+		}
+		if (!assign.is_empty()) {
+			if (in_params && assign == "import_script/path" && value.get_type() == Variant::STRING) {
+				import_script_path = value;
+				break;
+			}
+		} else {
+			in_params = (next_tag.name == "params");
+		}
+	}
+	const String expected_state = get_post_import_state(p_path, import_script_path);
+	if (expected_state.is_empty()) {
+		return true;
+	}
+	const String base_path = ResourceFormatImporter::get_singleton()->get_import_base_path(p_path);
+	Ref<FileAccess> md5s = FileAccess::open(base_path + ".md5", FileAccess::READ);
+	if (md5s.is_null()) {
+		return false;
+	}
+	VariantParser::StreamFile md5_stream;
+	md5_stream.f = md5s;
+	lines = 0;
+	String stored_state;
+	while (true) {
+		assign = String();
+		next_tag.fields.clear();
+		next_tag.name = String();
+		Error err = VariantParser::parse_tag_assign_eof(&md5_stream, lines, error_text, next_tag, assign, value, nullptr, true);
+		if (err != OK) {
+			break;
+		}
+		if (assign == "import_script_md5" && value.get_type() == Variant::STRING) {
+			stored_state = value;
+			break;
+		}
+	}
+	return stored_state == expected_state;
 }
 
 bool ResourceImporterScene::get_option_visibility(const String &p_path, const String &p_option, const HashMap<StringName, Variant> &p_options) const {

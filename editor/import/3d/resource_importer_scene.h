@@ -255,6 +255,9 @@ public:
 	virtual String get_save_extension() const override;
 	virtual String get_resource_type() const override;
 	virtual int get_format_version() const override;
+	virtual bool are_import_settings_valid(const String &p_path, const Dictionary &p_meta) const override; // lestoroer#screen-lod
+	static String get_post_import_state(const String &p_source_file, const String &p_script_path); // lestoroer#screen-lod
+	static String get_scene_import_settings_hash(); // lestoroer#screen-lod
 
 	virtual int get_preset_count() const override;
 	virtual String get_preset_name(int p_idx) const override;

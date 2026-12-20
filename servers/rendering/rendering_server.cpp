@@ -3265,6 +3265,11 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_override", "instance", "material"), &RenderingServer::instance_geometry_set_material_override);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_overlay", "instance", "material"), &RenderingServer::instance_geometry_set_material_overlay);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
+	// lestoroer#screen-lod
+	ClassDB::bind_method(D_METHOD("visibility_range_set_screen_height_mode", "enabled"), &RenderingServer::visibility_range_set_screen_height_mode);
+	ClassDB::bind_method(D_METHOD("visibility_range_is_screen_height_mode"), &RenderingServer::visibility_range_is_screen_height_mode);
+	ClassDB::bind_method(D_METHOD("visibility_range_set_distance_scale", "scale"), &RenderingServer::visibility_range_set_distance_scale);
+	ClassDB::bind_method(D_METHOD("visibility_range_get_distance_scale"), &RenderingServer::visibility_range_get_distance_scale);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lightmap", "instance", "lightmap", "lightmap_uv_scale", "lightmap_slice"), &RenderingServer::instance_geometry_set_lightmap);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_bias", "instance", "lod_bias"), &RenderingServer::instance_geometry_set_lod_bias);
 

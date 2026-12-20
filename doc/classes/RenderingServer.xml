@@ -4660,6 +4660,33 @@
 				Sets the methods to be called when the notifier enters or exits the view.
 			</description>
 		</method>
+		<!-- lestoroer#screen-lod -->
+		<method name="visibility_range_get_distance_scale" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the global distance multiplier applied to [GeometryInstance3D] visibility range checks.
+			</description>
+		</method>
+		<method name="visibility_range_is_screen_height_mode" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if [GeometryInstance3D] visibility range checks compare against the vertical screen span at the instance's distance from the camera instead of raw camera distance.
+			</description>
+		</method>
+		<method name="visibility_range_set_distance_scale">
+			<return type="void" />
+			<param index="0" name="scale" type="float" />
+			<description>
+				Sets the global distance multiplier applied to [GeometryInstance3D] visibility range checks (minimum [code]0.01[/code]). Values below [code]1.0[/code] shift LOD transitions closer to the camera; values above [code]1.0[/code] keep nearer levels longer. Applies to culling and [constant VISIBILITY_RANGE_FADE_DEPENDENCIES]; shader-based [constant VISIBILITY_RANGE_FADE_SELF] still uses unscaled distance.
+			</description>
+		</method>
+		<method name="visibility_range_set_screen_height_mode">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				When enabled, [GeometryInstance3D] visibility range thresholds are compared against the vertical screen span in meters at the instance's Euclidean distance from the camera (accounting for camera FOV and orthographic size), instead of raw distance. Applies to culling and [constant VISIBILITY_RANGE_FADE_DEPENDENCIES]; shader-based [constant VISIBILITY_RANGE_FADE_SELF] still uses raw camera distance.
+			</description>
+		</method>
 		<method name="voxel_gi_allocate_data">
 			<return type="void" />
 			<param index="0" name="voxel_gi" type="RID" />
