@@ -356,6 +356,8 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	rdd_geometries.resize(p_geometries.size());
 
 	Vector<RDG::ResourceTracker *> draw_trackers;
+	LocalVector<RDG::ResourceTracker *> index_draw_trackers; // lestoroer#ray-query
+	LocalVector<uint64_t> vertex_range_ends; // lestoroer#ray-query
 	HashSet<RID> untracked_buffers;
 
 	for (uint64_t i = 0; i < p_geometries.size(); i++) {
@@ -376,6 +378,7 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 		ERR_FAIL_COND_V_MSG((rd_geometry.vertex_offset + rd_geometry.vertex_count * rd_geometry.vertex_stride) > vertex_buffer->size, RID(), "The specified vertex offset and count are outside the range of the vertex buffer.");
 		ERR_FAIL_COND_V_MSG(rd_geometry.vertex_format >= DataFormat::DATA_FORMAT_MAX, RID(), "An invalid vertex format was specified.");
 
+		vertex_range_ends.push_back(rd_geometry.vertex_offset + uint64_t(rd_geometry.vertex_count) * rd_geometry.vertex_stride); // lestoroer#ray-query
 		rdd_geometry.vertex_buffer = vertex_buffer->driver_id;
 		rdd_geometry.vertex_offset = rd_geometry.vertex_offset;
 		rdd_geometry.vertex_stride = rd_geometry.vertex_stride;
@@ -406,6 +409,7 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 			if (index_buffer->draw_tracker != nullptr) {
 				draw_trackers.push_back(index_buffer->draw_tracker);
+				index_draw_trackers.push_back(index_buffer->draw_tracker); // lestoroer#ray-query
 			} else {
 				untracked_buffers.insert(rd_geometry.index_buffer);
 			}
@@ -424,7 +428,10 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	// Assume we are going to build this acceleration structure
 	acceleration_structure.draw_tracker->usage = RDG::RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
 
+	acceleration_structure.flags = p_flags; // lestoroer#ray-query
+	acceleration_structure.vertex_range_ends = std::move(vertex_range_ends); // lestoroer#ray-query
 	acceleration_structure.draw_trackers = std::move(draw_trackers);
+	acceleration_structure.index_draw_trackers = std::move(index_draw_trackers); // lestoroer#ray-query
 	acceleration_structure.untracked_buffers = std::move(untracked_buffers);
 
 	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
@@ -494,8 +501,82 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 	return id;
 }
 
-// Fork(Lestoroer)
-Error RenderingDevice::blas_build(RID p_blas, bool p_keep_build_memory) {
+// lestoroer#ray-query
+Error RenderingDevice::_blas_shared_scratch_ensure(uint32_t p_required_size) {
+	Frame &current_frame = frames[frame];
+	if (current_frame.blas_shared_scratch && p_required_size <= current_frame.blas_shared_scratch_size) {
+		return OK;
+	}
+
+	const uint64_t grown_size = uint64_t(current_frame.blas_shared_scratch_size) + (uint64_t(current_frame.blas_shared_scratch_size) / 2u);
+	const uint64_t new_size_64 = MIN(MAX(uint64_t(MAX(p_required_size, 1u)), grown_size), uint64_t(UINT32_MAX));
+	const uint32_t new_size = uint32_t(new_size_64);
+
+	if (current_frame.blas_shared_scratch) {
+		Buffer to_dispose = Buffer();
+		to_dispose.driver_id = current_frame.blas_shared_scratch;
+		to_dispose.size = current_frame.blas_shared_scratch_size;
+		current_frame.buffers_to_dispose_of.push_back(to_dispose);
+		current_frame.blas_shared_scratch = RDD::BufferID();
+		current_frame.blas_shared_scratch_size = 0;
+	}
+	if (current_frame.blas_shared_scratch_tracker != nullptr) {
+		RDG::resource_tracker_free(current_frame.blas_shared_scratch_tracker);
+		current_frame.blas_shared_scratch_tracker = nullptr;
+	}
+
+	current_frame.blas_shared_scratch = driver->buffer_create(new_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	ERR_FAIL_COND_V(!current_frame.blas_shared_scratch, ERR_CANT_CREATE);
+
+	current_frame.blas_shared_scratch_size = new_size;
+	buffer_memory.add(new_size);
+
+	current_frame.blas_shared_scratch_tracker = RDG::resource_tracker_create();
+	current_frame.blas_shared_scratch_tracker->buffer_driver_id = current_frame.blas_shared_scratch;
+	current_frame.blas_shared_scratch_tracker->usage = RDG::RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
+
+	return OK;
+}
+
+// Fork(Lestoroer) lestoroer#ray-query
+Error RenderingDevice::_blas_build_internal(RID p_blas, AccelerationStructure *p_blas_data, VectorView<RDG::ResourceTracker *> p_src_trackers, VectorView<RDD::BufferID> p_vertex_buffers, bool p_keep_build_memory, bool p_update) {
+	RDD::BufferID scratch_buffer;
+	RDG::ResourceTracker *scratch_tracker = nullptr;
+	if (p_keep_build_memory) {
+		Error err = _acceleration_structure_scratch_buffer_create(p_blas_data);
+		ERR_FAIL_COND_V(err != OK, err);
+		scratch_buffer = p_blas_data->scratch_buffer;
+	} else {
+		// Reuse a per-frame shared scratch buffer serialized through RDG instead of allocating per BLAS.
+		const uint32_t required_scratch = driver->acceleration_structure_get_scratch_size_bytes(p_blas_data->driver_id);
+		Error err = _blas_shared_scratch_ensure(required_scratch);
+		ERR_FAIL_COND_V(err != OK, err);
+		scratch_buffer = frames[frame].blas_shared_scratch;
+		scratch_tracker = frames[frame].blas_shared_scratch_tracker;
+
+		if (p_blas_data->scratch_buffer) {
+			uint64_t scratch_buffer_size = driver->buffer_get_allocation_size(p_blas_data->scratch_buffer);
+			Buffer to_dispose = Buffer();
+			to_dispose.driver_id = p_blas_data->scratch_buffer;
+			DEV_ASSERT(scratch_buffer_size <= UINT32_MAX);
+			to_dispose.size = scratch_buffer_size;
+			frames[frame].buffers_to_dispose_of.push_back(to_dispose);
+			p_blas_data->scratch_buffer = RDD::BufferID();
+		}
+	}
+
+	const bool do_update = p_update && !p_blas_data->invalidated && p_blas_data->built && p_blas_data->flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+	draw_graph.add_blas_build(p_blas_data->driver_id, scratch_buffer, p_blas_data->draw_tracker, p_src_trackers, do_update, scratch_tracker, p_vertex_buffers);
+
+	p_blas_data->built = true;
+	p_blas_data->invalidated = false;
+	_blas_remove_tlas_dependencies(p_blas_data, p_blas);
+
+	return OK;
+}
+
+// Fork(Lestoroer) lestoroer#ray-query
+Error RenderingDevice::blas_build(RID p_blas, bool p_keep_build_memory, bool p_update) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 
 	ERR_FAIL_COND_V_MSG(draw_list.active, ERR_INVALID_PARAMETER, "Building BLAS is forbidden during creation of a draw list.");
@@ -504,26 +585,45 @@ Error RenderingDevice::blas_build(RID p_blas, bool p_keep_build_memory) {
 
 	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
+	ERR_FAIL_COND_V_MSG(blas->type != RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, ERR_INVALID_PARAMETER, "Acceleration structure argument is not a BLAS.");
 
-	Error err = _acceleration_structure_scratch_buffer_create(blas);
-	ERR_FAIL_COND_V(err != OK, err);
+	return _blas_build_internal(p_blas, blas, blas->draw_trackers, VectorView<RDD::BufferID>(), p_keep_build_memory, p_update);
+}
 
-	draw_graph.add_blas_build(blas->driver_id, blas->scratch_buffer, blas->draw_tracker, blas->draw_trackers);
+// Fork(Lestoroer) lestoroer#ray-query
+Error RenderingDevice::blas_build_with_vertex_buffers(RID p_blas, Span<RID> p_vertex_buffers, bool p_keep_build_memory, bool p_update) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 
-	// Fork(Lestoroer): a BLAS that is not rebuilt does not need its scratch after the build. It is
-	// disposed of after the frame's commands; a later build creates a new one.
-	if (!p_keep_build_memory) {
-		Buffer to_dispose = Buffer();
-		to_dispose.driver_id = blas->scratch_buffer;
-		to_dispose.size = driver->acceleration_structure_get_scratch_size_bytes(blas->driver_id);
-		frames[frame].buffers_to_dispose_of.push_back(to_dispose);
-		blas->scratch_buffer = RDD::BufferID();
+	ERR_FAIL_COND_V_MSG(draw_list.active, ERR_INVALID_PARAMETER, "Building BLAS is forbidden during creation of a draw list.");
+	ERR_FAIL_COND_V_MSG(compute_list.active, ERR_INVALID_PARAMETER, "Building BLAS is forbidden during creation of a compute list.");
+	ERR_FAIL_COND_V_MSG(raytracing_list.active, ERR_INVALID_PARAMETER, "Building BLAS is forbidden during creation of a raytracing list.");
+
+	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
+	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
+	ERR_FAIL_COND_V_MSG(blas->type != RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, ERR_INVALID_PARAMETER, "Acceleration structure argument is not a BLAS.");
+	ERR_FAIL_COND_V_MSG(p_vertex_buffers.size() != blas->vertex_range_ends.size(), ERR_INVALID_PARAMETER, "Vertex buffer count does not match BLAS geometry count.");
+
+	thread_local LocalVector<RDG::ResourceTracker *> src_trackers;
+	src_trackers.clear();
+	thread_local LocalVector<RDD::BufferID> vertex_buffer_ids;
+	vertex_buffer_ids.resize(p_vertex_buffers.size());
+
+	for (uint64_t i = 0; i < p_vertex_buffers.size(); i++) {
+		Buffer *vb = vertex_buffer_owner.get_or_null(p_vertex_buffers[i]);
+		ERR_FAIL_NULL_V_MSG(vb, ERR_INVALID_PARAMETER, "Vertex buffer argument is not valid.");
+		ERR_FAIL_COND_V_MSG(vb->size < blas->vertex_range_ends[i], ERR_INVALID_PARAMETER, "Vertex buffer is smaller than the geometry the BLAS was created for.");
+		_check_transfer_worker_buffer(vb);
+		if (vb->draw_tracker != nullptr) {
+			src_trackers.push_back(vb->draw_tracker);
+		}
+		vertex_buffer_ids[i] = vb->driver_id;
 	}
 
-	blas->invalidated = false;
-	_blas_remove_tlas_dependencies(blas, p_blas);
+	for (uint32_t i = 0; i < blas->index_draw_trackers.size(); i++) {
+		src_trackers.push_back(blas->index_draw_trackers[i]);
+	}
 
-	return OK;
+	return _blas_build_internal(p_blas, blas, src_trackers, vertex_buffer_ids, p_keep_build_memory, p_update);
 }
 
 Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances, bool p_update) {
@@ -626,12 +726,13 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 		driver->acceleration_structure_instance_write(instance_buffer.data_ptr + instance_buffer_offset + (instance_size * i), rdd_instance);
 	}
 
-	// Fork(Lestoroer): in-place TLAS refit is valid only when created with ALLOW_UPDATE_BIT and instance count is unchanged.
-	const bool do_update = p_update && !tlas->invalidated && tlas->flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) &&
+	// Fork(Lestoroer): in-place TLAS refit is valid only when created with ALLOW_UPDATE_BIT and instance count is unchanged. lestoroer#ray-query
+	const bool do_update = p_update && tlas->built && tlas->flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) &&
 			p_instances.size() > 0 && p_instances.size() == tlas->built_instance_count;
 	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, instance_buffer.driver_id, instance_buffer_offset, p_instances.size(), tlas->draw_tracker, draw_trackers, do_update);
 
 	tlas->built_instance_count = p_instances.size();
+	tlas->built = true; // lestoroer#ray-query
 	tlas->invalidated = false;
 
 	return OK;
@@ -7746,6 +7847,10 @@ bool RenderingDevice::_acceleration_structure_make_mutable(AccelerationStructure
 	} else {
 		// Acceleration structure is aware of the buffer but it isn't being tracked.
 		p_acceleration_structure->draw_trackers.push_back(p_resource_tracker);
+		// lestoroer#ray-query
+		if (index_buffer_owner.owns(p_resource_id)) {
+			p_acceleration_structure->index_draw_trackers.push_back(p_resource_tracker);
+		}
 		p_acceleration_structure->untracked_buffers.erase(p_resource_id);
 		return true;
 	}
@@ -9273,6 +9378,18 @@ void RenderingDevice::finalize() {
 		for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
 			driver->semaphore_free(frames[i].transfer_worker_semaphores[j]);
 		}
+
+		// lestoroer#ray-query
+		if (frames[i].blas_shared_scratch) {
+			driver->buffer_free(frames[i].blas_shared_scratch);
+			buffer_memory.sub(frames[i].blas_shared_scratch_size);
+			frames[i].blas_shared_scratch = RDD::BufferID();
+			frames[i].blas_shared_scratch_size = 0;
+		}
+		if (frames[i].blas_shared_scratch_tracker != nullptr) {
+			RDG::resource_tracker_free(frames[i].blas_shared_scratch_tracker);
+			frames[i].blas_shared_scratch_tracker = nullptr;
+		}
 	}
 
 	if (pipeline_cache_enabled) {
@@ -9460,7 +9577,7 @@ void RenderingDevice::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("blas_create", "geometries", "flags"), &RenderingDevice::_blas_create);
 	ClassDB::bind_method(D_METHOD("tlas_create", "max_instance_count", "flags"), &RenderingDevice::tlas_create);
-	ClassDB::bind_method(D_METHOD("blas_build", "blas", "keep_build_memory"), &RenderingDevice::blas_build, DEFVAL(true)); // Fork(Lestoroer)
+	ClassDB::bind_method(D_METHOD("blas_build", "blas", "keep_build_memory", "update"), &RenderingDevice::blas_build, DEFVAL(true), DEFVAL(false)); // Fork(Lestoroer) lestoroer#ray-query
 	ClassDB::bind_method(D_METHOD("tlas_build", "tlas", "instances"), &RenderingDevice::_tlas_build);
 
 	ClassDB::bind_method(D_METHOD("hit_sbt_create", "raytracing_pipeline", "initial_hit_group_capacity"), &RenderingDevice::hit_sbt_create);

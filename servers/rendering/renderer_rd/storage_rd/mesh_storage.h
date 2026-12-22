@@ -673,10 +673,34 @@ public:
 	virtual RID mesh_instance_create(RID p_base) override;
 	virtual void mesh_instance_free(RID p_rid) override;
 	virtual void mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton) override;
-	virtual void mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) override;
+	virtual bool mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) override; // lestoroer#gi
 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) override;
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
+
+	// lestoroer#gi
+	_FORCE_INLINE_ bool mesh_instance_is_deforming(RID p_mesh_instance, uint64_t p_frame) const {
+		const MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
+		if (!mi) {
+			return false;
+		}
+		if (mi->dirty || mi->weights_dirty) {
+			return true;
+		}
+		if (mi->skeleton.is_valid()) {
+			const Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
+			if (sk && sk->version != mi->skeleton_version) {
+				return true;
+			}
+		}
+		for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+			const uint64_t last_change = mi->surfaces[i].last_change;
+			if (last_change != 0 && p_frame >= last_change && (p_frame - last_change) <= 2) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	/* MULTIMESH API */
 

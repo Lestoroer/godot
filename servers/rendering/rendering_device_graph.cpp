@@ -1128,7 +1128,9 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 		switch (command->type) {
 			case RecordedCommand::TYPE_BOTTOM_LEVEL_ACCELERATION_STRUCTURE_BUILD: {
 				const RecordedBottomLevelAccelerationStructureBuildCommand *blas_build_command = reinterpret_cast<const RecordedBottomLevelAccelerationStructureBuildCommand *>(command);
-				driver->command_build_blas(r_command_buffer, blas_build_command->acceleration_structure, blas_build_command->scratch_buffer);
+				// lestoroer#ray-query
+				const VectorView<RDD::BufferID> vertex_buffers = blas_build_command->vertex_buffer_count > 0 ? VectorView<RDD::BufferID>(command_blas_vertex_buffers.ptr() + blas_build_command->vertex_buffers_offset, blas_build_command->vertex_buffer_count) : VectorView<RDD::BufferID>();
+				driver->command_build_blas(r_command_buffer, blas_build_command->acceleration_structure, blas_build_command->scratch_buffer, blas_build_command->update, vertex_buffers);
 			} break;
 			case RecordedCommand::TYPE_TOP_LEVEL_ACCELERATION_STRUCTURE_BUILD: {
 				const RecordedTopLevelAccelerationStructureBuildCommand *tlas_build_command = reinterpret_cast<const RecordedTopLevelAccelerationStructureBuildCommand *>(command);
@@ -1811,6 +1813,7 @@ void RenderingDeviceGraph::begin() {
 	command_transition_barriers.clear();
 	command_buffer_barriers.clear();
 	command_acceleration_structure_barriers.clear();
+	command_blas_vertex_buffers.clear(); // lestoroer#ray-query
 	command_label_chars.clear();
 	command_label_colors.clear();
 	command_label_offsets.clear();
@@ -1833,29 +1836,45 @@ void RenderingDeviceGraph::begin() {
 #endif
 }
 
-void RenderingDeviceGraph::add_blas_build(RDD::AccelerationStructureID p_acceleration_structure, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers) {
+void RenderingDeviceGraph::add_blas_build(RDD::AccelerationStructureID p_acceleration_structure, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers, bool p_update, ResourceTracker *p_scratch_tracker, VectorView<RDD::BufferID> p_vertex_buffers) {
 	int32_t command_index;
 	RecordedBottomLevelAccelerationStructureBuildCommand *command = static_cast<RecordedBottomLevelAccelerationStructureBuildCommand *>(_allocate_command(sizeof(RecordedBottomLevelAccelerationStructureBuildCommand), command_index));
 	command->type = RecordedCommand::TYPE_BOTTOM_LEVEL_ACCELERATION_STRUCTURE_BUILD;
 	command->self_stages = RDD::PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT;
 	command->acceleration_structure = p_acceleration_structure;
 	command->scratch_buffer = p_scratch_buffer;
+	// lestoroer#ray-query
+	command->update = p_update;
+	command->vertex_buffers_offset = command_blas_vertex_buffers.size();
+	command->vertex_buffer_count = p_vertex_buffers.size();
+	for (uint32_t i = 0; i < p_vertex_buffers.size(); ++i) {
+		command_blas_vertex_buffers.push_back(p_vertex_buffers[i]);
+	}
 
 	thread_local LocalVector<ResourceTracker *> trackers;
 	thread_local LocalVector<ResourceUsage> usages;
 
-	// Sources and destination.
-	uint32_t resource_count = p_src_trackers.size() + 1;
+	// Sources, optional shared scratch buffer, and destination.
+	uint32_t resource_count = p_src_trackers.size() + (p_scratch_tracker != nullptr ? 1 : 0) + 1;
 	trackers.resize(resource_count);
 	usages.resize(resource_count);
 
+	uint32_t write_index = 0;
 	for (uint32_t i = 0; i < p_src_trackers.size(); ++i) {
-		trackers[i] = p_src_trackers[i];
-		usages[i] = RESOURCE_USAGE_STORAGE_BUFFER_READ;
+		trackers[write_index] = p_src_trackers[i];
+		usages[write_index] = RESOURCE_USAGE_STORAGE_BUFFER_READ;
+		write_index++;
 	}
 
-	trackers[resource_count - 1] = p_dst_tracker;
-	usages[resource_count - 1] = RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
+	// lestoroer#ray-query: serialize builds sharing a scratch buffer with AS build access bits.
+	if (p_scratch_tracker != nullptr) {
+		trackers[write_index] = p_scratch_tracker;
+		usages[write_index] = RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
+		write_index++;
+	}
+
+	trackers[write_index] = p_dst_tracker;
+	usages[write_index] = RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE;
 
 	_add_command_to_graph(trackers.ptr(), usages.ptr(), usages.size(), command_index, command);
 }

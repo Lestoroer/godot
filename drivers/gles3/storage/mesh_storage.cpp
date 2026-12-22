@@ -1163,12 +1163,13 @@ void MeshStorage::mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton
 	mi->dirty = true;
 }
 
-void MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) {
+bool MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) { // lestoroer#gi
 	MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
-	ERR_FAIL_NULL(mi);
-	ERR_FAIL_INDEX(p_shape, (int)mi->blend_weights.size());
+	ERR_FAIL_NULL_V(mi, false);
+	ERR_FAIL_INDEX_V(p_shape, (int)mi->blend_weights.size(), false);
 	mi->blend_weights[p_shape] = p_weight;
 	mi->dirty = true;
+	return true;
 }
 
 void MeshStorage::_mesh_instance_clear(MeshInstance *mi) {

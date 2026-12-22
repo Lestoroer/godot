@@ -804,6 +804,8 @@ void RendererSceneCull::_instance_update_mesh_instance(Instance *p_instance) con
 	if (needs_instance != p_instance->mesh_instance.is_valid()) {
 		if (needs_instance) {
 			p_instance->mesh_instance = RSG::mesh_storage->mesh_instance_create(p_instance->base);
+			// Its weights start at zero, so setting zero again reports no change. lestoroer#gi
+			_surface_cache_queue(p_instance, RenderingServerTypes::SURFACE_CACHE_DIRTY_POSE);
 
 		} else {
 			RSG::mesh_storage->mesh_instance_free(p_instance->mesh_instance);
@@ -1311,13 +1313,11 @@ void RendererSceneCull::instance_set_blend_shape_weight(RID p_instance, int p_sh
 		_update_dirty_instance(instance);
 	}
 
-	if (instance->mesh_instance.is_valid()) {
-		RSG::mesh_storage->mesh_instance_set_blend_shape_weight(instance->mesh_instance, p_shape, p_weight);
+	if (instance->mesh_instance.is_valid() && RSG::mesh_storage->mesh_instance_set_blend_shape_weight(instance->mesh_instance, p_shape, p_weight)) { // lestoroer#gi
 		_surface_cache_queue(instance, RenderingServerTypes::SURFACE_CACHE_DIRTY_POSE); // lestoroer#gi
 		_sun_caster_changed(instance, SUN_CHANGE_BLEND_SHAPE); // lestoroer#sun
+		_instance_queue_update(instance, false, false, false); // lestoroer#gi
 	}
-
-	_instance_queue_update(instance, false, false, false); // lestoroer#gi
 }
 
 void RendererSceneCull::instance_set_surface_override_material(RID p_instance, int p_surface, RID p_material) {

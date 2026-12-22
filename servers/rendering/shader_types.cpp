@@ -254,6 +254,7 @@ ShaderTypes::ShaderTypes() {
 		// lestoroer#gi
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("surface_cache_global_invariant") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("surface_cache_presentation") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("surface_cache_static_geometry") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("wireframe") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("diffuse"), "lambert", "lambert_wrap", "burley", "toon" });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("specular"), "schlick_ggx", "toon", "disabled" });

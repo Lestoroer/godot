@@ -1110,13 +1110,17 @@ void MeshStorage::mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton
 	mi->dirty = true;
 }
 
-void MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) {
+bool MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) { // lestoroer#gi
 	MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
-	ERR_FAIL_NULL(mi);
-	ERR_FAIL_INDEX(p_shape, (int)mi->blend_weights.size());
+	ERR_FAIL_NULL_V(mi, false);
+	ERR_FAIL_INDEX_V(p_shape, (int)mi->blend_weights.size(), false);
+	if (Math::abs(mi->blend_weights[p_shape] - p_weight) <= 1e-6f) { // lestoroer#gi
+		return false;
+	}
 	mi->blend_weights[p_shape] = p_weight;
 	mi->weights_dirty = true;
 	//will be eventually updated
+	return true;
 }
 
 void MeshStorage::_mesh_instance_clear(MeshInstance *mi) {
@@ -1146,7 +1150,15 @@ void MeshStorage::_mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint3
 }
 
 void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh, MeshInstance::Surface *s, uint32_t p_surface, uint32_t p_buffer_index) {
-	s->vertex_buffer[p_buffer_index] = RD::get_singleton()->vertex_buffer_create(mesh->surfaces[p_surface]->vertex_buffer_size, Vector<uint8_t>(), RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	// lestoroer#gi
+	BitField<RD::BufferCreationBits> creation_bits = RD::BUFFER_CREATION_AS_STORAGE_BIT;
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE)) {
+		creation_bits.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			creation_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		}
+	}
+	s->vertex_buffer[p_buffer_index] = RD::get_singleton()->vertex_buffer_create(mesh->surfaces[p_surface]->vertex_buffer_size, Vector<uint8_t>(), creation_bits);
 
 	Vector<RD::Uniform> uniforms;
 	{
@@ -2537,18 +2549,34 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 
 	float *dataptr = skeleton->data.ptr() + p_bone * 12;
 
-	dataptr[0] = p_transform.basis.rows[0][0];
-	dataptr[1] = p_transform.basis.rows[0][1];
-	dataptr[2] = p_transform.basis.rows[0][2];
-	dataptr[3] = p_transform.origin.x;
-	dataptr[4] = p_transform.basis.rows[1][0];
-	dataptr[5] = p_transform.basis.rows[1][1];
-	dataptr[6] = p_transform.basis.rows[1][2];
-	dataptr[7] = p_transform.origin.y;
-	dataptr[8] = p_transform.basis.rows[2][0];
-	dataptr[9] = p_transform.basis.rows[2][1];
-	dataptr[10] = p_transform.basis.rows[2][2];
-	dataptr[11] = p_transform.origin.z;
+	// lestoroer#gi
+	const float values[12] = {
+		float(p_transform.basis.rows[0][0]),
+		float(p_transform.basis.rows[0][1]),
+		float(p_transform.basis.rows[0][2]),
+		float(p_transform.origin.x),
+		float(p_transform.basis.rows[1][0]),
+		float(p_transform.basis.rows[1][1]),
+		float(p_transform.basis.rows[1][2]),
+		float(p_transform.origin.y),
+		float(p_transform.basis.rows[2][0]),
+		float(p_transform.basis.rows[2][1]),
+		float(p_transform.basis.rows[2][2]),
+		float(p_transform.origin.z),
+	};
+	bool changed = false;
+	for (int i = 0; i < 12; i++) {
+		if (!(Math::abs(dataptr[i] - values[i]) <= 1e-6f)) {
+			changed = true;
+			break;
+		}
+	}
+	if (!changed) {
+		return;
+	}
+	for (int i = 0; i < 12; i++) {
+		dataptr[i] = values[i];
+	}
 
 	_skeleton_make_dirty(skeleton);
 }
@@ -2588,14 +2616,30 @@ void MeshStorage::skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, con
 	ERR_FAIL_COND(!skeleton->use_2d);
 	float *dataptr = skeleton->data.ptr() + p_bone * 8;
 
-	dataptr[0] = p_transform.columns[0][0];
-	dataptr[1] = p_transform.columns[1][0];
-	dataptr[2] = 0;
-	dataptr[3] = p_transform.columns[2][0];
-	dataptr[4] = p_transform.columns[0][1];
-	dataptr[5] = p_transform.columns[1][1];
-	dataptr[6] = 0;
-	dataptr[7] = p_transform.columns[2][1];
+	// lestoroer#gi
+	const float values[8] = {
+		float(p_transform.columns[0][0]),
+		float(p_transform.columns[1][0]),
+		0.0f,
+		float(p_transform.columns[2][0]),
+		float(p_transform.columns[0][1]),
+		float(p_transform.columns[1][1]),
+		0.0f,
+		float(p_transform.columns[2][1]),
+	};
+	bool changed = false;
+	for (int i = 0; i < 8; i++) {
+		if (!(Math::abs(dataptr[i] - values[i]) <= 1e-6f)) {
+			changed = true;
+			break;
+		}
+	}
+	if (!changed) {
+		return;
+	}
+	for (int i = 0; i < 8; i++) {
+		dataptr[i] = values[i];
+	}
 
 	_skeleton_make_dirty(skeleton);
 }

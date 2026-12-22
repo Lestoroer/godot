@@ -1345,15 +1345,18 @@ private:
 		// BLAS/TLAS are weakly linked, as opposed to RD dependencies.
 		HashSet<RID> acceleration_structure_dependencies;
 		bool invalidated = true;
+		bool built = false; // lestoroer#ray-query
 
 		// Scratch buffer used during build, owned by the AS.
 		RDD::BufferID scratch_buffer;
 
 		// --- Bottom Level ---
 		Vector<RDG::ResourceTracker *> draw_trackers;
+		LocalVector<RDG::ResourceTracker *> index_draw_trackers; // lestoroer#ray-query
 		HashSet<RID> untracked_buffers;
+		LocalVector<uint64_t> vertex_range_ends; // Bytes each geometry reads up to in its vertex buffer. lestoroer#ray-query
 
-		// --- Top Level ---
+		// --- Shared / Top Level ---
 		BitField<AccelerationStructureFlagBits> flags = {};
 		uint32_t max_instance_count = 0;
 		uint32_t built_instance_count = 0;
@@ -1369,6 +1372,8 @@ private:
 	};
 
 	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
+	Error _blas_shared_scratch_ensure(uint32_t p_required_size); // lestoroer#ray-query
+	Error _blas_build_internal(RID p_blas, AccelerationStructure *p_blas_data, VectorView<RDG::ResourceTracker *> p_src_trackers, VectorView<RDD::BufferID> p_vertex_buffers, bool p_keep_build_memory, bool p_update); // lestoroer#ray-query
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
 	void _tlas_remove_blas_dependencies(AccelerationStructure *p_tlas, RID p_tlas_id);
 
@@ -1401,7 +1406,8 @@ public:
 		RID blas;
 	};
 
-	Error blas_build(RID p_blas, bool p_keep_build_memory = true); // Fork(Lestoroer): build memory flag.
+	Error blas_build(RID p_blas, bool p_keep_build_memory = true, bool p_update = false); // Fork(Lestoroer): build memory and refit flags. lestoroer#ray-query
+	Error blas_build_with_vertex_buffers(RID p_blas, Span<RID> p_vertex_buffers, bool p_keep_build_memory = false, bool p_update = false); // Fork(Lestoroer) lestoroer#ray-query
 	Error tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances, bool p_update = false); // lestoroer#ray-query
 
 private:
@@ -1821,6 +1827,11 @@ private:
 		LocalVector<RDD::BufferID> download_buffer_staging_buffers;
 		LocalVector<RDD::BufferCopyRegion> download_buffer_copy_regions;
 		LocalVector<BufferGetDataRequest> download_buffer_get_data_requests;
+
+		// Reusable shared scratch buffer for BLAS builds in this frame-in-flight. lestoroer#ray-query
+		RDD::BufferID blas_shared_scratch;
+		uint32_t blas_shared_scratch_size = 0;
+		RDG::ResourceTracker *blas_shared_scratch_tracker = nullptr;
 
 		// Pending asynchronous data transfer for textures.
 		LocalVector<RDD::BufferID> download_texture_staging_buffers;

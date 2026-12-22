@@ -80,9 +80,13 @@ class SurfaceCacheWorldRD : public RefCounted {
 		int first_surface = 0, triangle_count = 0;
 		LocalVector<RID> vertices;
 		RID blas;
+		bool blas_built = false;
+		uint32_t blas_refit_count = 0;
+		bool blas_needs_settle_rebuild = false;
+		int64_t last_pose_frame = -1;
 	};
 	struct Counters {
-		int64_t captures = 0, geometry_updates = 0, blas_builds = 0, tlas_builds = 0, tlas_refits = 0, layouts = 0;
+		int64_t captures = 0, geometry_updates = 0, blas_builds = 0, blas_refits = 0, tlas_builds = 0, tlas_refits = 0, layouts = 0;
 		double frame_ms = 0, layouts_ms = 0, captures_ms = 0, tlas_ms = 0, gather_ms = 0;
 		double queue_selection_ms = 0, surface_upload_ms = 0, attribute_upload_ms = 0, change_upload_ms = 0;
 		double initialize_ms = 0, mesh_prepare_ms = 0, blas_ms = 0, capacity_ms = 0, geometry_ms = 0;
@@ -166,6 +170,13 @@ class SurfaceCacheWorldRD : public RefCounted {
 		bool parameters_pending;
 	};
 	HashMap<RID, PendingCapture> deferred_recaptures;
+	static constexpr uint32_t MAX_BLAS_REFITS_BEFORE_REBUILD = 32;
+	static constexpr uint32_t MAX_BLAS_PERIODIC_REBUILDS_PER_FRAME = 2;
+	static constexpr int64_t BLAS_SETTLE_DELAY_FRAMES = 4;
+	static constexpr uint32_t MAX_BLAS_SETTLE_REBUILDS_PER_FRAME = 2;
+
+	HashSet<RID> pending_settle_rebuilds;
+	uint32_t periodic_blas_rebuilds_in_frame = 0;
 	HashMap<RID, uint64_t> queued_opacity;
 	HashMap<RID, uint64_t> in_flight_opacity;
 	bool initialized = false, disposed = false, opacity_pending = false, emission_change_pending = false, world_starting = false;
@@ -206,10 +217,10 @@ class SurfaceCacheWorldRD : public RefCounted {
 	LocalVector<RID> vertex_buffers(const TypedArray<PackedByteArray> &p_vertex_data);
 	LocalVector<RID> index_buffers(const TypedArray<PackedByteArray> &p_index_data, const Geometry &p_geometry);
 	LocalVector<RID> copy_vertex_buffers(const Geometry &p_geometry);
-	RID build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build = true);
+	RID build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build = true, bool p_dynamic = false);
 	bool ensure_capacity();
 	void required_sizes(uint32_t *r_sizes) const;
-	void update_pose(Instance &r_state);
+	void update_pose(Instance &r_state, bool p_settle_rebuild = false);
 	void write_surfaces_batch(const LocalVector<Instance *> &p_dirty);
 	void clear_capture_flags_batch(const LocalVector<Instance *> &p_dirty);
 	void upload_pending_geometry_attrs(const LocalVector<Instance *> &p_dirty);

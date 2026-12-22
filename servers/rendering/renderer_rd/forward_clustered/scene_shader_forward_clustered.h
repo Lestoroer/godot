@@ -260,6 +260,7 @@ public:
 		// lestoroer#gi
 		bool surface_cache_global_invariant = false;
 		bool surface_cache_presentation = false;
+		bool surface_cache_static_geometry = false;
 		bool uses_surface_cache_transmission = false;
 		bool uses_vertex = false;
 		bool uses_position = false;
@@ -315,7 +316,7 @@ public:
 
 		virtual bool is_animated() const;
 		// lestoroer#gi
-		bool has_shader_displacement() const override { return uses_vertex || uses_position || writes_modelview_or_projection; }
+		bool has_shader_displacement() const override { return !surface_cache_static_geometry && (uses_vertex || uses_position || writes_modelview_or_projection); }
 		bool is_surface_cache_global_invariant() const override { return surface_cache_global_invariant; }
 		bool is_surface_cache_presentation() const override { return surface_cache_presentation; }
 		bool is_surface_cache_opaque() const override {
