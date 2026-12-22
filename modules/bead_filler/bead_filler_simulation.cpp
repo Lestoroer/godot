@@ -165,6 +165,12 @@ void BeadFillerSimulation::set_surroundings(RID p_space, uint32_t p_collision_ma
 	for (int i = 0; i < p_excluded_bodies.size(); i++) {
 		excluded_bodies.insert(p_excluded_bodies[i]);
 	}
+	// A stationary bead skips ray queries until its surroundings change.
+	if (core) {
+		for (BeadFillerWorldBead &bead : core->world_beads) {
+			bead.floor_known = false;
+		}
+	}
 }
 
 BeadFillerFrame BeadFillerSimulation::_frame(const Transform3D &p_box, const Vector3 &p_velocity) {

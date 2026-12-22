@@ -1432,7 +1432,12 @@ void BeadFillerCore::step_world_beads(double p_delta, const BeadFillerFrame &p_f
 
 		bead.age += dt;
 
-		const double floor_y = bead.floor_known ? bead.floor_y : p_surroundings.floor_height(bead.x, bead.y, bead.z);
+		// A resting bead has no motion query below. Refresh its contact before applying gravity.
+		if (!bead.floor_known && bead.vx == 0.0 && bead.vz == 0.0 && std::fabs(bead.vy) < 0.08) {
+			bead.floor_y = p_surroundings.floor_height(bead.x, bead.y, bead.z);
+			bead.floor_known = true;
+		}
+		const double floor_y = bead.floor_y;
 		const bool on_floor = bead.floor_known && bead.y <= floor_y + bead.radius + 0.0025 && std::fabs(bead.vy) < 0.08;
 
 		if (!on_floor) {
