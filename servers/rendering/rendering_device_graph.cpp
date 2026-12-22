@@ -613,6 +613,10 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 #if USE_BUFFER_BARRIERS
 				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
 #endif
+				// Only scratch buffers are read and written as acceleration structures. lestoroer#ray-query
+				if (driver_workarounds.shared_scratch_needs_memory_read_barrier && new_resource_usage == RESOURCE_USAGE_ACCELERATION_STRUCTURE_READ_WRITE) {
+					r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | RDD::BARRIER_ACCESS_MEMORY_READ_BIT;
+				}
 				// Memory barriers are pushed regardless of buffer barriers being used or not.
 				r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | resource_tracker->usage_access;
 				r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | new_usage_access;

@@ -706,6 +706,10 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 			p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_NVIDIA &&
 			(p_device_properties.driverVersion >> 22) == 610 &&
 			((p_device_properties.driverVersion >> 14) & 0xFF) == 88;
+	// Builds share one scratch buffer. On NVIDIA 610.88 a full BLAS rebuild that follows another build in the same frame
+	// can hang the GPU when the barrier between them has only acceleration structure access. The extra access is valid
+	// on any driver, so NVIDIA versions that were not checked get it too. lestoroer#ray-query
+	driver_workarounds.shared_scratch_needs_memory_read_barrier = p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_NVIDIA;
 	// Workaround a driver bug on Adreno 5XX GPUs that causes a crash when
 	// there are empty descriptor set layouts placed between non-empty ones.
 	adreno_5xx_empty_descriptor_set_layout_workaround =
