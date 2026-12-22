@@ -5,9 +5,8 @@
 
 namespace SurfaceCache {
 
-RID AccelerationWorld::create_blas(RD *p_device, const LocalVector<SurfaceDesc> &p_surfaces, bool p_build, double &r_blas_ms, int64_t &r_blas_builds) {
+RID AccelerationWorld::create_blas(RD *p_device, const LocalVector<SurfaceDesc> &p_surfaces, bool p_build, double &r_blas_ms, int64_t &r_blas_builds, bool p_dynamic) {
 	ScopeTimer timer(r_blas_ms);
-	r_blas_builds += int(p_build);
 	LocalVector<RD::AccelerationStructureGeometry> descriptions;
 	descriptions.reserve(p_surfaces.size());
 	for (const SurfaceDesc &surface : p_surfaces) {
@@ -20,13 +19,23 @@ RID AccelerationWorld::create_blas(RD *p_device, const LocalVector<SurfaceDesc> 
 		description.index_count = surface.triangle_count * 3;
 		descriptions.push_back(description);
 	}
-	RID blas = p_device->blas_create(descriptions, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT | RD::ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT);
+	BitField<RD::AccelerationStructureFlagBits> flags = RD::ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT;
+	if (p_dynamic) {
+		flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+		flags.set_flag(RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
+	} else {
+		flags.set_flag(RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
+	}
+	RID blas = p_device->blas_create(descriptions, flags);
 	if (!blas.is_valid()) {
 		return RID();
 	}
-	if (p_build && p_device->blas_build(blas, false) != OK) {
-		p_device->free_rid(blas);
-		return RID();
+	if (p_build) {
+		if (p_device->blas_build(blas, false, false) != OK) {
+			p_device->free_rid(blas);
+			return RID();
+		}
+		++r_blas_builds;
 	}
 	return blas;
 }

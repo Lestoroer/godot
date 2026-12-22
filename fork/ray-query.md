@@ -16,12 +16,12 @@
   [rendering_device_commons.h](../servers/rendering/rendering_device_commons.h),
   [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp).
 
-- **Освобождение памяти сборки BLAS через `keep_build_memory`** —
+- **Освобождение памяти сборки BLAS через `keep_build_memory` и общий переиспользуемый scratch-буфер** —
   [rendering_device.cpp](../servers/rendering/rendering_device.cpp),
   [rendering_device.h](../servers/rendering/rendering_device.h),
   [RenderingDevice.xml](../doc/classes/RenderingDevice.xml).
 
-- **Инкрементальное обновление (refit) TLAS через флаг `update`** —
+- **Инкрементальное обновление (refit) BLAS и TLAS через флаг `update` и zero-copy вершинные буферы (`blas_build_with_vertex_buffers`)** —
   [rendering_device.cpp](../servers/rendering/rendering_device.cpp),
   [rendering_device.h](../servers/rendering/rendering_device.h),
   [rendering_device_graph.cpp](../servers/rendering/rendering_device_graph.cpp),

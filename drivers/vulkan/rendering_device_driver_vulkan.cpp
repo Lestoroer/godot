@@ -6417,6 +6417,7 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView
 	AccelerationStructureInfo *accel_info = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
 
 	accel_info->geometries.resize(p_geometries.size());
+	accel_info->vertex_offsets.resize(p_geometries.size()); // lestoroer#ray-query
 	accel_info->range_infos.resize(p_geometries.size());
 
 	thread_local LocalVector<uint32_t> max_primitive_counts;
@@ -6434,6 +6435,7 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView
 		vk_geometry.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
 		vk_geometry.geometry.triangles.vertexFormat = RD_TO_VK_FORMAT[geometry.vertex_format];
 		vk_geometry.geometry.triangles.vertexData.deviceAddress = buffer_get_device_address(geometry.vertex_buffer) + geometry.vertex_offset;
+		accel_info->vertex_offsets[i] = geometry.vertex_offset; // lestoroer#ray-query
 		vk_geometry.geometry.triangles.vertexStride = geometry.vertex_stride;
 		// Number of vertices in vertexData minus one, aka max vertex index.
 		vk_geometry.geometry.triangles.maxVertex = (geometry.vertex_count ? (geometry.vertex_count - 1) : 0);
@@ -6613,18 +6615,38 @@ VkStridedDeviceAddressRegionKHR RenderingDeviceDriverVulkan::_sbt_to_vk_strided_
 
 // ----- COMMANDS -----
 
-void RenderingDeviceDriverVulkan::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer) {
+void RenderingDeviceDriverVulkan::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, bool p_update, VectorView<BufferID> p_vertex_buffers) {
 #if VULKAN_RAYTRACING_ENABLED
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 
-	VkAccelerationStructureBuildGeometryInfoKHR *build_info = &accel_info->build_info;
+	// lestoroer#ray-query: keep accel_info->geometries and accel_info->build_info immutable.
+	VkAccelerationStructureBuildGeometryInfoKHR build_info = accel_info->build_info;
+	if (p_vertex_buffers.size() > 0) {
+		ERR_FAIL_COND_MSG(p_vertex_buffers.size() != accel_info->geometries.size(), "Vertex buffer count does not match BLAS geometry count.");
+		thread_local LocalVector<VkAccelerationStructureGeometryKHR> geometries_override;
+		geometries_override.resize(accel_info->geometries.size());
+		for (uint32_t i = 0; i < p_vertex_buffers.size(); i++) {
+			geometries_override[i] = accel_info->geometries[i];
+			geometries_override[i].geometry.triangles.vertexData.deviceAddress = buffer_get_device_address(p_vertex_buffers[i]) + accel_info->vertex_offsets[i];
+		}
+		build_info.pGeometries = geometries_override.ptr();
+	}
+
+	// lestoroer#ray-query
+	if (p_update) {
+		build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+		build_info.srcAccelerationStructure = accel_info->vk_acceleration_structure;
+	} else {
+		build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+		build_info.srcAccelerationStructure = VK_NULL_HANDLE;
+	}
 	VkDeviceAddress scratch_address = buffer_get_device_address(p_scratch_buffer);
-	build_info->scratchData.deviceAddress = _align_up_address(scratch_address, accel_info->scratch_alignment);
+	build_info.scratchData.deviceAddress = _align_up_address(scratch_address, accel_info->scratch_alignment);
 
 	const VkAccelerationStructureBuildRangeInfoKHR *range_infos = accel_info->range_infos.ptr();
 
-	device_functions.CmdBuildAccelerationStructuresKHR(command_buffer->vk_command_buffer, 1, build_info, &range_infos);
+	device_functions.CmdBuildAccelerationStructuresKHR(command_buffer->vk_command_buffer, 1, &build_info, &range_infos);
 #endif
 }
 

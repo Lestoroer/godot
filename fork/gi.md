@@ -21,12 +21,19 @@
   [renderer_scene_cull.cpp](../servers/rendering/renderer_scene_cull.cpp),
   [renderer_scene_cull.h](../servers/rendering/renderer_scene_cull.h).
 
-- **Подготовка геометрии и деформации** —
+- **Подготовка геометрии, деформации (`surface_cache_static_geometry`, `skeleton_bone_set_transform`), zero-copy вершинные буферы и refit BLAS** —
   [surface_cache_geometry.cpp](../modules/interior_surface_cache/surface_cache_geometry.cpp),
   [surface_cache_geometry.h](../modules/interior_surface_cache/surface_cache_geometry.h),
+  [surface_cache_tlas.cpp](../modules/interior_surface_cache/surface_cache_tlas.cpp),
+  [surface_cache_tlas.h](../modules/interior_surface_cache/surface_cache_tlas.h),
+  [surface_cache_world.cpp](../modules/interior_surface_cache/surface_cache_world.cpp),
+  [surface_cache_world.h](../modules/interior_surface_cache/surface_cache_world.h),
   [mesh_storage.cpp](../servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp),
   [mesh_storage.h](../servers/rendering/renderer_rd/storage_rd/mesh_storage.h),
-  [интерфейс MeshStorage](../servers/rendering/storage/mesh_storage.h).
+  [интерфейс MeshStorage](../servers/rendering/storage/mesh_storage.h),
+  [mesh_storage.h без рендера](../servers/rendering/dummy/storage/mesh_storage.h),
+  [mesh_storage.cpp для GLES3](../drivers/gles3/storage/mesh_storage.cpp),
+  [mesh_storage.h для GLES3](../drivers/gles3/storage/mesh_storage.h).
 
 - **Захват материалов** —
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp),

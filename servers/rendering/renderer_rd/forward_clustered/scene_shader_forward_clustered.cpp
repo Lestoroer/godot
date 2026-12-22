@@ -77,6 +77,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	// lestoroer#gi
 	surface_cache_global_invariant = false;
 	surface_cache_presentation = false;
+	surface_cache_static_geometry = false;
 	uses_surface_cache_transmission = false;
 	uses_vertex = false;
 	uses_position = false;
@@ -125,6 +126,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	// lestoroer#gi
 	actions.render_mode_flags["surface_cache_global_invariant"] = &surface_cache_global_invariant;
 	actions.render_mode_flags["surface_cache_presentation"] = &surface_cache_presentation;
+	actions.render_mode_flags["surface_cache_static_geometry"] = &surface_cache_static_geometry;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;

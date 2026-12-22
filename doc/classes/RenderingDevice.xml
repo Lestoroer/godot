@@ -27,8 +27,10 @@
 			<param index="0" name="blas" type="RID" />
 			<!-- Fork(Lestoroer) -->
 			<param index="1" name="keep_build_memory" type="bool" default="true" />
+			<param index="2" name="update" type="bool" default="false" />
 			<description>
-				Builds the [param blas]. With [param keep_build_memory] set to [code]false[/code], the scratch memory of the build is released once the frame's commands have run; use it for a BLAS that is not rebuilt. A later build allocates scratch memory again.
+				Builds the [param blas]. With [param keep_build_memory] set to [code]false[/code], the build uses scratch memory shared by all such builds of the frame, and the BLAS keeps none of its own.
+				With [param update] set to [code]true[/code], refits the already built [param blas] to the current vertex positions instead of building it again. This requires [constant ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT]; without it, or before the first build, a full build is done.
 			</description>
 		</method>
 		<method name="blas_create" experimental="">

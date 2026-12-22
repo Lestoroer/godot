@@ -46,7 +46,7 @@ private:
 	bool write_instance(int p_index, const InstanceDesc &p_desc);
 
 public:
-	static RID create_blas(RD *p_device, const LocalVector<SurfaceDesc> &p_surfaces, bool p_build, double &r_blas_ms, int64_t &r_blas_builds);
+	static RID create_blas(RD *p_device, const LocalVector<SurfaceDesc> &p_surfaces, bool p_build, double &r_blas_ms, int64_t &r_blas_builds, bool p_dynamic = false);
 
 	void queue_add(RID p_source);
 	void queue_update(RID p_source);

@@ -27,6 +27,7 @@ static constexpr uint32_t TEX_FLAG_ALPHA_BLEND = 1u << 1;
 static constexpr uint32_t TEX_FLAG_HAS_ALBEDO = 1u << 2;
 static constexpr uint32_t TEX_FLAG_HAS_EMISSION = 1u << 3;
 static constexpr uint32_t TEX_FLAG_PAINT_MASK = 1u << 4;
+static constexpr uint32_t TEX_FLAG_RECOLOR_MASK_ALPHA = 1u << 5;
 static constexpr uint32_t PAGE_BYTES = 2097152;
 static constexpr uint32_t RAY_GEOMETRY_BITS = RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
 static constexpr uint32_t POSED_VERTEX_BITS = RD::BUFFER_CREATION_AS_STORAGE_BIT | RAY_GEOMETRY_BITS;
@@ -255,6 +256,7 @@ void SurfaceCacheWorldRD::update_resources(const LocalVector<Instance *> &dirty)
 		return;
 	}
 	counters.surface_upload_ms += milliseconds(upload_started);
+	periodic_blas_rebuilds_in_frame = 0;
 	for (Instance *state : dirty) {
 		if (state->pose_dirty) {
 			update_pose(*state);
@@ -264,6 +266,43 @@ void SurfaceCacheWorldRD::update_resources(const LocalVector<Instance *> &dirty)
 		}
 		if (has_error()) {
 			return;
+		}
+	}
+	if (!pending_settle_rebuilds.is_empty()) {
+		LocalVector<RID> stale_sources;
+		LocalVector<RID> settle_sources;
+		settle_sources.reserve(MAX_BLAS_SETTLE_REBUILDS_PER_FRAME);
+		for (RID source : pending_settle_rebuilds) {
+			Instance **found = instances.getptr(source);
+			if (!found) {
+				stale_sources.push_back(source);
+				continue;
+			}
+			if (pending_geometry.has(source)) {
+				// Источник уже отдаёт вершины новой модели, а индексы здесь ещё от прежней.
+				continue;
+			}
+			const Instance &state = **found;
+			if (state.blas_needs_settle_rebuild && !state.pose_dirty && frame - state.last_pose_frame >= BLAS_SETTLE_DELAY_FRAMES) {
+				settle_sources.push_back(source);
+				if (settle_sources.size() >= MAX_BLAS_SETTLE_REBUILDS_PER_FRAME) {
+					break;
+				}
+			}
+		}
+		for (RID source : stale_sources) {
+			pending_settle_rebuilds.erase(source);
+		}
+		for (RID source : settle_sources) {
+			Instance **found = instances.getptr(source);
+			if (!found) {
+				pending_settle_rebuilds.erase(source);
+				continue;
+			}
+			update_pose(**found, true);
+			if (has_error()) {
+				return;
+			}
 		}
 	}
 	material_capture.free_if_idle(device, frame);
@@ -400,13 +439,13 @@ LocalVector<RID> SurfaceCacheWorldRD::copy_vertex_buffers(const Geometry &geomet
 	return result;
 }
 
-RID SurfaceCacheWorldRD::build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build) {
+RID SurfaceCacheWorldRD::build_blas(const LocalVector<RID> &p_vertices, const Geometry &p_geometry, bool p_build, bool p_dynamic) {
 	LocalVector<AccelerationWorld::SurfaceDesc> surfaces;
 	surfaces.reserve(p_vertices.size());
 	for (uint32_t i = 0; i < p_vertices.size(); ++i) {
 		surfaces.push_back({ p_vertices[i], p_geometry.indices[i], uint32_t(p_geometry.surfaces[i].vertices), uint32_t(p_geometry.surfaces[i].triangles) });
 	}
-	RID blas = AccelerationWorld::create_blas(device, surfaces, p_build, counters.blas_ms, counters.blas_builds);
+	RID blas = AccelerationWorld::create_blas(device, surfaces, p_build, counters.blas_ms, counters.blas_builds, p_dynamic);
 	if (!blas.is_valid()) {
 		fail("Surface Cache BLAS creation failed");
 	}
@@ -473,15 +512,19 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 		geometry->sample_uv_buffer = device->storage_buffer_create(MAX(16, int(sample_uvs.size())), sample_uvs);
 		geometry->vertices = vertex_buffers(vertex_data);
 		geometry->indices = index_buffers(index_data, *geometry);
-		geometry->blas = build_blas(geometry->vertices, *geometry);
-		if (!geometry->blas.is_valid()) {
-			release_geometry(geometry);
-			return ADD_FAILED;
-		}
 		geometry_buffer_bytes += geometry->buffer_bytes;
 		geometries.insert(key, geometry);
 	}
 	Geometry &geometry = *geometries[key];
+	if (!change.deformed && !geometry.blas.is_valid()) {
+		geometry.blas = build_blas(geometry.vertices, geometry);
+		if (!geometry.blas.is_valid()) {
+			if (geometry.references == 0) {
+				release_geometry(&geometry);
+			}
+			return ADD_FAILED;
+		}
+	}
 	++geometry.references;
 	Instance *state = memnew(Instance);
 	state->mesh_revision = change.mesh_revision;
@@ -503,19 +546,14 @@ SurfaceCacheWorldRD::AddResult SurfaceCacheWorldRD::add_instance(const Rendering
 	state->deformed = change.deformed;
 	state->pose_dirty = change.deformed;
 	if (change.deformed) {
-		state->vertices = copy_vertex_buffers(geometry);
-		state->blas = build_blas(state->vertices, geometry, false);
+		state->blas = build_blas(geometry.vertices, geometry, false, true);
 		if (!state->blas.is_valid()) {
-			for (RID rid : state->vertices) {
-				device->free_rid(rid);
-			}
 			memdelete(state);
 			if (--geometry.references == 0) {
 				release_geometry(&geometry);
 			}
 			return ADD_FAILED;
 		}
-		geometry_buffer_bytes += geometry.vertex_bytes;
 	}
 	state->first_surface = surface_ranges.allocate(geometry.surfaces.size());
 	for (const Geometry::Surface &surface : geometry.surfaces) {
@@ -618,22 +656,77 @@ void SurfaceCacheWorldRD::required_sizes(uint32_t *r_sizes) const {
 	memcpy(r_sizes, sizes, sizeof(sizes));
 }
 
-void SurfaceCacheWorldRD::update_pose(Instance &state) {
+void SurfaceCacheWorldRD::update_pose(Instance &state, bool p_settle_rebuild) {
 	ScopeTimer timer(counters.geometry_ms);
-	++counters.geometry_updates;
+	if (!p_settle_rebuild) {
+		++counters.geometry_updates;
+	}
 	Geometry &geometry = *state.shared;
+	LocalVector<RID> pose_buffers;
+	pose_buffers.reserve(geometry.surfaces.size());
 	for (uint32_t surface = 0; surface < geometry.surfaces.size(); ++surface) {
 		Dictionary pose = RenderingServer::get_singleton()->instance_get_deformed_surface(state.source, surface);
 		if (pose.is_empty()) {
+			pose_buffers.push_back(geometry.vertices[surface]);
 			continue;
 		}
-		RID set = cached_buffers(kernels[POSE], { RID(pose["vertex_buffer"]), state.vertices[surface] });
-		const int32_t push[] = { geometry.surfaces[surface].vertices, int(pose["vertex_stride_words"]), 0, 0 };
+		if (int(pose["vertex_count"]) != geometry.surfaces[surface].vertices) {
+			pending_settle_rebuilds.erase(state.source);
+			ERR_FAIL_MSG("Surface Cache: the posed vertex buffer belongs to another mesh.");
+		}
+		const RID pose_buffer = RID(pose["vertex_buffer"]);
+		const int stride_words = int(pose["vertex_stride_words"]);
+		if (!pose_buffer.is_valid()) {
+			pose_buffers.push_back(geometry.vertices[surface]);
+			continue;
+		}
+		if (stride_words == 3) {
+			pose_buffers.push_back(pose_buffer);
+			continue;
+		}
+		// Запасной путь для нестандартного шага вершины за пределами 3-словного vec3 позиции.
+		if (state.vertices.is_empty()) {
+			state.vertices = copy_vertex_buffers(geometry);
+			geometry_buffer_bytes += geometry.vertex_bytes;
+		}
+		RID set = cached_buffers(kernels[POSE], { pose_buffer, state.vertices[surface] });
+		const int32_t push[] = { geometry.surfaces[surface].vertices, stride_words, 0, 0 };
 		kernels[POSE].elements(set, push, sizeof(push), geometry.surfaces[surface].vertices);
+		pose_buffers.push_back(state.vertices[surface]);
 	}
-	device->blas_build(state.blas);
-	++counters.blas_builds;
-	state.pose_dirty = false;
+	if (!pose_buffers.is_empty()) {
+		const bool periodic_rebuild = !p_settle_rebuild && state.blas_built && state.blas_refit_count >= MAX_BLAS_REFITS_BEFORE_REBUILD && periodic_blas_rebuilds_in_frame < MAX_BLAS_PERIODIC_REBUILDS_PER_FRAME;
+		const bool use_refit = !p_settle_rebuild && state.blas_built && !periodic_rebuild;
+		if (device->blas_build_with_vertex_buffers(state.blas, pose_buffers, false, use_refit) != OK) {
+			fail("Surface Cache BLAS pose update failed");
+			return;
+		}
+		if (use_refit) {
+			++state.blas_refit_count;
+			++counters.blas_refits;
+			state.blas_needs_settle_rebuild = true;
+			pending_settle_rebuilds.insert(state.source);
+		} else {
+			if (periodic_rebuild) {
+				++periodic_blas_rebuilds_in_frame;
+			}
+			state.blas_built = true;
+			state.blas_refit_count = 0;
+			state.blas_needs_settle_rebuild = false;
+			pending_settle_rebuilds.erase(state.source);
+			++counters.blas_builds;
+		}
+		if (p_settle_rebuild) {
+			acceleration.queue_update(state.source);
+		}
+	} else if (p_settle_rebuild) {
+		state.blas_needs_settle_rebuild = false;
+		pending_settle_rebuilds.erase(state.source);
+	}
+	if (!p_settle_rebuild) {
+		state.last_pose_frame = frame;
+		state.pose_dirty = false;
+	}
 }
 
 void SurfaceCacheWorldRD::write_surfaces_batch(const LocalVector<Instance *> &p_dirty) {
@@ -667,7 +760,7 @@ void SurfaceCacheWorldRD::write_surfaces_batch(const LocalVector<Instance *> &p_
 				const Geometry::Surface &gs = state->shared->surfaces[s];
 				const uint32_t attr_off = gs.attr_offset >= 0 ? uint32_t(gs.attr_offset) : 0xFFFFFFFFu;
 				const uint32_t idx_off = gs.index_offset >= 0 ? uint32_t(gs.index_offset) : 0xFFFFFFFFu;
-				const uint32_t gflags = (gs.has_uv ? 1u : 0u) | (gs.has_normal ? 2u : 0u);
+				const uint32_t gflags = (gs.has_uv ? 1u : 0u) | ((!state->deformed && gs.has_normal) ? 2u : 0u);
 				batch.push_back(state->sides[s]);
 				batch.push_back(int32_t(attr_off));
 				batch.push_back(int32_t(idx_off));
@@ -840,6 +933,10 @@ void SurfaceCacheWorldRD::update_instance_textures(Instance &r_state) {
 					a_slot = acquire_texture(RID(alb_v), true);
 					if (a_slot > 0u) {
 						u.flags |= TEX_FLAG_HAS_ALBEDO;
+						Variant rma = ms->material_get_param(mat, SNAME("recolor_mask_alpha"));
+						if (rma.get_type() == Variant::BOOL && bool(rma)) {
+							u.flags |= TEX_FLAG_RECOLOR_MASK_ALPHA;
+						}
 					}
 				}
 			}
@@ -1105,6 +1202,7 @@ void SurfaceCacheWorldRD::upload_lights() {
 
 void SurfaceCacheWorldRD::remove_instance(RID source) {
 	deferred_recaptures.erase(source);
+	pending_settle_rebuilds.erase(source);
 	queued_opacity.erase(source);
 	in_flight_opacity.erase(source);
 	Instance *state = instances[source];
@@ -1137,7 +1235,7 @@ void SurfaceCacheWorldRD::remove_instance(RID source) {
 	RenderingServer::get_singleton()->instance_set_surface_cache_ids(source, PackedInt32Array());
 	triangle_total -= state->triangle_count;
 	surface_ranges.release(state->first_surface, surface_count);
-	if (state->deformed) {
+	if (!state->vertices.is_empty()) {
 		geometry_buffer_bytes -= state->shared->vertex_bytes;
 	}
 	if (state->blas.is_valid()) {
@@ -1281,6 +1379,7 @@ Dictionary SurfaceCacheWorldRD::get_operations() const {
 	result["captures"] = snapshot.counters.captures;
 	result["geometry_updates"] = snapshot.counters.geometry_updates;
 	result["blas_builds"] = snapshot.counters.blas_builds;
+	result["blas_refits"] = snapshot.counters.blas_refits;
 	result["tlas_builds"] = snapshot.counters.tlas_builds;
 	result["tlas_refits"] = snapshot.counters.tlas_refits;
 	result["layouts"] = snapshot.counters.layouts;
@@ -1377,6 +1476,7 @@ void SurfaceCacheWorldRD::dispose() {
 	server->scenario_set_surface_cache_buffers(scenario, TypedArray<RID>());
 	pending_geometry.clear();
 	deferred_recaptures.clear();
+	pending_settle_rebuilds.clear();
 	queued_opacity.clear();
 	in_flight_opacity.clear();
 	while (!instances.is_empty()) {
