@@ -205,7 +205,14 @@ void WorkerThreadPool::_thread_function(void *p_user) {
 				if (!thread_data->pool->task_queue.first()) {
 					// There wasn't a task available yet.
 					// Let's wait for the next notification, then recheck.
+
+					// lestoroer#fix
+					thread_data->pre_exited_languages = true;
+					if (thread_data->pool->runlevel == RUNLEVEL_PRE_EXIT_LANGUAGES) {
+						thread_data->pool->control_cond_var.notify_all();
+					}
 					thread_data->cond_var.wait(lock);
+					thread_data->pre_exited_languages = false;
 					continue;
 				}
 
@@ -554,7 +561,14 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 				}
 				relock_unlockables = true;
 
+				// lestoroer#fix
+				// A thread awaiting a task will resume its own one afterwards, so only yielding counts as idle.
+				p_caller_pool_thread->pre_exited_languages = p_task == ThreadData::YIELDING;
+				if (p_caller_pool_thread->pre_exited_languages && runlevel == RUNLEVEL_PRE_EXIT_LANGUAGES) {
+					control_cond_var.notify_all();
+				}
 				p_caller_pool_thread->cond_var.wait(lock);
+				p_caller_pool_thread->pre_exited_languages = false;
 
 				p_caller_pool_thread->awaited_task = nullptr;
 			}
@@ -588,13 +602,7 @@ bool WorkerThreadPool::_handle_runlevel(ThreadData *p_thread_data, MutexLock<Bin
 		case RUNLEVEL_NORMAL: {
 		} break;
 		case RUNLEVEL_PRE_EXIT_LANGUAGES: {
-			if (!p_thread_data->pre_exited_languages) {
-				if (!task_queue.first() && !low_priority_task_queue.first()) {
-					p_thread_data->pre_exited_languages = true;
-					runlevel_data.pre_exit_languages.num_idle_threads++;
-					control_cond_var.notify_all();
-				}
-			}
+			// lestoroer#fix: idleness is tracked where threads go to sleep.
 		} break;
 		case RUNLEVEL_EXIT_LANGUAGES: {
 			if (!p_thread_data->exited_languages) {
@@ -841,9 +849,25 @@ void WorkerThreadPool::exit_languages_threads() {
 
 	MutexLock lock(task_mutex);
 
+	// lestoroer#fix
+	// Idleness can't be latched per thread: an idle one may pick up a task posted by another that is still running,
+	// and one that slept through the low priority queue being drained is never notified again.
+	auto are_all_threads_idle = [this]() -> bool {
+		if (task_queue.first() || low_priority_task_queue.first()) {
+			return false;
+		}
+		for (const ThreadData &thread_data : threads) {
+			// A signaled thread is about to wake up and may have something to do.
+			if (!thread_data.pre_exited_languages || thread_data.signaled) {
+				return false;
+			}
+		}
+		return true;
+	};
+
 	// Wait until all threads are idle.
 	_switch_runlevel(RUNLEVEL_PRE_EXIT_LANGUAGES);
-	while (runlevel_data.pre_exit_languages.num_idle_threads != threads.size()) {
+	while (!are_all_threads_idle()) {
 		control_cond_var.wait(lock);
 	}
 
