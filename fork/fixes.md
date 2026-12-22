@@ -24,3 +24,12 @@
 
 - **Glow: порог `glow_hdr_threshold` и лимит `glow_luminance_cap` в первом проходе применяются до гауссова размытия `9×9`, чтобы мелкие HDR-диоды LED-лент затухали плавно по дистанции, а не обрывались при разбавлении ядром размытия** —
   [copy.glsl](../servers/rendering/renderer_rd/shaders/effects/copy.glsl).
+
+- **Выход из движка ждёт, пока потоки `WorkerThreadPool` действительно освободятся, и не зависает при оставшихся задачах** —
+  [worker_thread_pool.cpp](../core/object/worker_thread_pool.cpp).
+
+- **Выход из движка освобождает недоигравшие звуки** (upstream PR 122742) —
+  [audio_server.cpp](../servers/audio/audio_server.cpp).
+
+- **После остановки отдельного потока рендера `RenderingDevice` снова принадлежит главному потоку** (upstream PR 126350) —
+  [rendering_server_default.cpp](../servers/rendering/rendering_server_default.cpp).
