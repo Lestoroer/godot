@@ -33,3 +33,6 @@
 
 - **После остановки отдельного потока рендера `RenderingDevice` снова принадлежит главному потоку** (upstream PR 126350) —
   [rendering_server_default.cpp](../servers/rendering/rendering_server_default.cpp).
+
+- **Экземпляр, который не рисовали после переноса (например, дальний уровень детализации), при первом показе не считается движущимся** —
+  [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp).
