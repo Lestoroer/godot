@@ -2270,6 +2270,7 @@ void main() {
 	float metallic = 0.0;
 	float specular = 0.5;
 	float surface_cache_transmission = 0.0; // lestoroer#gi
+	vec3 surface_cache_anisotropy = vec3(0.0); // lestoroer#gi
 	vec3 emission = vec3(0.0);
 	float roughness = 1.0;
 	float rim = 0.0;

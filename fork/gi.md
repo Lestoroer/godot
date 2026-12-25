@@ -39,6 +39,12 @@
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp),
   [render_forward_clustered.h](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h).
 
+- **Направление и сила шлифовки в проходе глубины и при разрешении MSAA** —
+  [scene_forward_clustered_inc.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl),
+  [resolve.cpp](../servers/rendering/renderer_rd/effects/resolve.cpp),
+  [resolve.h](../servers/rendering/renderer_rd/effects/resolve.h),
+  [resolve.glsl](../servers/rendering/renderer_rd/shaders/effects/resolve.glsl).
+
 - **Зависимости материалов, текстур и света** —
   [material_storage.cpp](../servers/rendering/renderer_rd/storage_rd/material_storage.cpp),
   [material_storage.h](../servers/rendering/renderer_rd/storage_rd/material_storage.h),
@@ -61,6 +67,7 @@
 
 - **Режимы и переменные GI в языке шейдеров** —
   [shader_types.cpp](../servers/rendering/shader_types.cpp),
+  [shader_preprocessor.cpp](../servers/rendering/shader_preprocessor.cpp),
   [scene_shader_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp),
   [scene_shader_forward_clustered.h](../servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h).
 
