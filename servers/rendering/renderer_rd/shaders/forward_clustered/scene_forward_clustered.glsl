@@ -1030,7 +1030,7 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 #endif
 
 #ifdef MODE_RENDER_ANISOTROPY
-layout(location = 1) out vec2 anisotropy_output_buffer; // lestoroer#gi
+layout(location = 1) out vec4 anisotropy_output_buffer; // lestoroer#gi
 #endif
 
 #endif //MODE_RENDER_NORMAL
@@ -1245,6 +1245,7 @@ void fragment_shader(in SceneData scene_data) {
 	float specular = 0.5;
 	float surface_cache_transmission = 0.0; // lestoroer#gi
 	vec3 surface_cache_anisotropy = vec3(0.0); // lestoroer#gi
+	float surface_cache_thin_sheet = 0.0; // lestoroer#gi
 	vec3 emission = vec3(0.0);
 	float roughness_highp = 1.0;
 	float rim = 0.0;
@@ -3318,7 +3319,8 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_RENDER_ANISOTROPY
 	// lestoroer#gi: Double-angle (cos 2phi, sin 2phi) * strength in Duff-2017 branchless ONB
 	// built from the exact 8-bit quantized view-space normal stored in normal_roughness.
-	anisotropy_output_buffer = vec2(127.0 / 255.0);
+	// lestoroer#gi: The RG8 target ignores ZW in views without thin surfaces.
+	anisotropy_output_buffer = vec4(vec2(127.0 / 255.0), clamp(surface_cache_thin_sheet, 0.0, 1.0), 0.0);
 #ifdef SURFACE_CACHE_ANISOTROPY_USED
 	{
 		float aniso_strength = clamp(length(surface_cache_anisotropy), 0.0, 1.0);
@@ -3338,7 +3340,7 @@ void fragment_shader(in SceneData scene_data) {
 					vec3 b0 = vec3(b, s + nv_q.y * nv_q.y * a, -nv_q.y);
 					float c = dot(along, t0);
 					float sn = dot(along, b0);
-					anisotropy_output_buffer = vec2(c * c - sn * sn, 2.0 * c * sn) * (aniso_strength * (127.0 / 255.0)) + (127.0 / 255.0);
+					anisotropy_output_buffer.xy = vec2(c * c - sn * sn, 2.0 * c * sn) * (aniso_strength * (127.0 / 255.0)) + (127.0 / 255.0);
 				}
 			}
 		}

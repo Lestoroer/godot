@@ -7,6 +7,7 @@
 #include "core/object/class_db.h"
 #include "core/templates/sort_array.h"
 #include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h" // lestoroer#gi
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -374,6 +375,11 @@ String SurfaceCacheWorldRD::render_view(RenderData *data) {
 	}
 	scene["tlas"] = acceleration.get_tlas();
 	Dictionary frame_data;
+	// lestoroer#gi
+	if (const RenderSceneDataRD *scene_data = Object::cast_to<RenderSceneDataRD>(data->get_render_scene_data())) {
+		frame_data["surface_material"] = scene_data->surface_cache_material;
+		frame_data["thin_sheet"] = scene_data->surface_cache_thin_sheet;
+	}
 	frame_data["moved_counts"] = frame_moved_counts;
 	frame_data["light_count"] = light_store.total_count();
 	frame_data["emitter_count"] = light_store.emitter_count();

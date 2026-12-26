@@ -39,7 +39,7 @@
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp),
   [render_forward_clustered.h](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h).
 
-- **Направление и сила шлифовки в проходе глубины и при разрешении MSAA** —
+- **Направление шлифовки и маска тонкой ткани в проходе глубины и при разрешении MSAA** —
   [scene_forward_clustered_inc.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl),
   [resolve.cpp](../servers/rendering/renderer_rd/effects/resolve.cpp),
   [resolve.h](../servers/rendering/renderer_rd/effects/resolve.h),
@@ -54,7 +54,7 @@
   [light_storage.cpp](../servers/rendering/renderer_rd/storage_rd/light_storage.cpp),
   [utilities.h](../servers/rendering/storage/utilities.h).
 
-- **Чтение экранного GI и отражений в шейдере сцены** —
+- **Чтение экранного GI, отражений и света с обратной стороны тонкой ткани в шейдере сцены** —
   [surface_cache_inc.glsl](../servers/rendering/renderer_rd/shaders/surface_cache_inc.glsl),
   [scene_forward_clustered.glsl](../servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl).
 
@@ -71,7 +71,8 @@
   [scene_shader_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp),
   [scene_shader_forward_clustered.h](../servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h).
 
-- **Заглушки GI для Forward Mobile и GLES3** —
+- **Заглушки GI для Forward Mobile, GLES3 и компиляции без рендера** —
+  [material_storage.cpp без рендера](../servers/rendering/dummy/storage/material_storage.cpp),
   [scene_shader_forward_mobile.cpp](../servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.cpp),
   [scene_forward_mobile.glsl](../servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile.glsl),
   [material_storage.cpp](../drivers/gles3/storage/material_storage.cpp),

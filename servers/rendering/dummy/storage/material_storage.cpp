@@ -39,6 +39,9 @@ MaterialStorage *MaterialStorage::singleton = nullptr;
 MaterialStorage::MaterialStorage() {
 	singleton = this;
 	ShaderCompiler::DefaultIdentifierActions actions;
+	// lestoroer#gi: Headless can parse Forward+ shaders that pass a built-in texture to a function.
+	actions.custom_samplers["SURFACE_CACHE_SCREEN_TEXTURE"] = "SAMPLER_LINEAR_CLAMP";
+	actions.custom_samplers["SURFACE_CACHE_BACKLIGHT_TEXTURE"] = "SAMPLER_LINEAR_CLAMP";
 	dummy_compiler.initialize(actions);
 }
 

@@ -96,11 +96,11 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_voxelgi() 
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_anisotropy_texture() {
 	ERR_FAIL_NULL(render_buffers);
 
-	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY)) {
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, material_texture(false))) {
 		bool msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY, get_anisotropy_format(), get_anisotropy_usage_bits(msaa, false, render_buffers->get_can_be_storage()));
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, material_texture(false), get_anisotropy_format(use_thin_sheet), get_anisotropy_usage_bits(msaa, false, render_buffers->get_can_be_storage()));
 		if (msaa) {
-			render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY_MSAA, get_anisotropy_format(), get_anisotropy_usage_bits(false, msaa, render_buffers->get_can_be_storage()), render_buffers->get_texture_samples());
+			render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, material_texture(true), get_anisotropy_format(use_thin_sheet), get_anisotropy_usage_bits(false, msaa, render_buffers->get_can_be_storage()), render_buffers->get_texture_samples());
 		}
 	}
 }
@@ -259,7 +259,7 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(Depth
 			ensure_anisotropy_texture();
 
 			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_NORMAL_ROUGHNESS_MSAA : RB_TEX_NORMAL_ROUGHNESS);
-			RID anisotropy_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_ANISOTROPY_MSAA : RB_TEX_ANISOTROPY);
+			RID anisotropy_buffer = get_anisotropy(use_msaa); // lestoroer#gi
 
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, anisotropy_buffer);
 		} break;
@@ -310,8 +310,8 @@ uint32_t RenderForwardClustered::RenderBufferDataForwardClustered::get_voxelgi_u
 }
 
 // lestoroer#gi
-RD::DataFormat RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_format() {
-	return RD::DATA_FORMAT_R8G8_UNORM;
+RD::DataFormat RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_format(bool p_thin_sheet) {
+	return p_thin_sheet ? RD::DATA_FORMAT_R8G8B8A8_UNORM : RD::DATA_FORMAT_R8G8_UNORM;
 }
 
 uint32_t RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_usage_bits(bool p_resolve, bool p_msaa, bool p_storage) {
@@ -1003,6 +1003,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
 		scene_state.used_sss = false;
+		scene_state.used_thin_sheet = false; // lestoroer#gi
 		scene_state.used_screen_texture = false;
 		scene_state.used_normal_texture = false;
 		scene_state.used_depth_texture = false;
@@ -1226,6 +1227,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 				if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					rl->add_element(surf);
+					scene_state.used_thin_sheet |= (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_THIN_SHEET) != 0; // lestoroer#gi
 				}
 
 				if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
@@ -1849,7 +1851,11 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 }
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
-	p_render_data->scene_data->surface_cache_enabled = surface_cache_buffers.size() == 2; // lestoroer#gi
+	// lestoroer#gi: No attachment from a previous frame is valid until this view produces it.
+	p_render_data->scene_data->surface_cache_enabled = surface_cache_buffers.size() == 2;
+	p_render_data->scene_data->surface_cache_material = RID();
+	p_render_data->scene_data->surface_cache_thin_sheet = false;
+	p_render_data->scene_data->surface_cache_gather_texture = StringName();
 	scene_state.used_uniform_buffer_count = 0;
 	surface_cache_capture_ubos.clear();
 
@@ -2115,6 +2121,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			} break;
 			// lestoroer#gi
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS_ANISOTROPY: {
+				rb_data->use_thin_sheet = scene_state.used_thin_sheet && !is_multiview; // lestoroer#gi
 				depth_framebuffer = rb_data->get_depth_fb(RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_ANISOTROPY);
 				depth_pass_clear.push_back(Color(0, 0, 0, 0));
 				depth_pass_clear.push_back(Color(127.0f / 255.0f, 127.0f / 255.0f, 0.0f, 0.0f));
@@ -2156,7 +2163,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_ANISOTROPY) { // lestoroer#gi
-		global_pipeline_data_required.use_anisotropy = true;
+		global_pipeline_data_required.use_anisotropy |= !rb_data->use_thin_sheet;
+		global_pipeline_data_required.use_thin_sheet |= rb_data->use_thin_sheet;
 	}
 
 	if (scene_state.used_lightmap || scene_state.lightmaps_used > 0) {
@@ -2321,7 +2329,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_ANISOTROPY) { // lestoroer#gi
 				bool resolve_aniso = depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_ANISOTROPY;
 				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-					resolve_effects->resolve_gi(rb->get_depth_msaa(v), rb_data->get_normal_roughness_msaa(v), using_voxelgi ? rb_data->get_voxelgi_msaa(v) : RID(), resolve_aniso ? rb_data->get_anisotropy_msaa(v) : RID(), rb->get_depth_texture(v), rb_data->get_normal_roughness(v), using_voxelgi ? rb_data->get_voxelgi(v) : RID(), resolve_aniso ? rb_data->get_anisotropy(v) : RID(), rb->get_internal_size(), texture_multisamples[msaa]);
+					resolve_effects->resolve_gi(rb->get_depth_msaa(v), rb_data->get_normal_roughness_msaa(v), using_voxelgi ? rb_data->get_voxelgi_msaa(v) : RID(), resolve_aniso ? rb_data->get_anisotropy(true, v) : RID(), rb->get_depth_texture(v), rb_data->get_normal_roughness(v), using_voxelgi ? rb_data->get_voxelgi(v) : RID(), resolve_aniso ? rb_data->get_anisotropy(false, v) : RID(), rb->get_internal_size(), texture_multisamples[msaa], resolve_aniso && rb_data->use_thin_sheet); // lestoroer#gi
 				}
 			} else if (finish_depth) {
 				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -2359,13 +2367,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				rb->clear_context(SNAME("compositor_ao_history"));
 			}
 		}
-		// lestoroer#gi
-		surface_cache_gather_texture = SNAME("gather");
-		if (surface_cache_gather) {
+		// lestoroer#gi: Only publish attachments written by a completed depth prepass.
+		if (surface_cache_gather && depth_pre_pass) {
+			if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_ANISOTROPY) {
+				p_render_data->scene_data->surface_cache_material = rb_data->get_anisotropy(false);
+				p_render_data->scene_data->surface_cache_thin_sheet = rb_data->use_thin_sheet;
+			}
 			Array args = { p_render_data };
 			const Variant gather_texture = surface_cache_view_callback.callv(args);
 			if (gather_texture.get_type() == Variant::STRING_NAME || gather_texture.get_type() == Variant::STRING) {
-				surface_cache_gather_texture = gather_texture;
+				p_render_data->scene_data->surface_cache_gather_texture = gather_texture;
 			}
 		}
 	}
@@ -4181,12 +4192,18 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 	// Нулевая alpha текстуры по умолчанию исключает экранный GI: фрагмент читает мировой кеш.
-	for (int i = 0; i < 2; i++) {
+	// lestoroer#gi
+	const StringName gather = rb.is_valid() ? p_render_data->scene_data->surface_cache_gather_texture : StringName();
+	const StringName names[] = { gather, SNAME("reflection"), SNAME("backlight") };
+	const bool gathered = !gather.is_empty() && rb->has_texture(SNAME("surface_cache"), gather);
+	for (int i = 0; i < 3; i++) {
 		RD::Uniform u;
 		u.binding = 42 + i;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		StringName name = i == 0 ? surface_cache_gather_texture : StringName("reflection");
-		RID texture = rb.is_valid() && rb->has_texture("surface_cache", name) ? rb->get_texture("surface_cache", name) : RID();
+		RID texture;
+		if (gathered && (i != 2 || p_render_data->scene_data->surface_cache_thin_sheet) && rb->has_texture(SNAME("surface_cache"), names[i])) {
+			texture = rb->get_texture(SNAME("surface_cache"), names[i]);
+		}
 		u.append_id(texture.is_valid() ? texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_TRANSPARENT));
 		uniforms.push_back(u);
 	}
@@ -4420,7 +4437,7 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.append_id(scene_shader.default_vec4_xform_buffer);
 		uniforms.push_back(u);
 	}
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < 3; i++) { // lestoroer#gi
 		RD::Uniform u;
 		u.binding = 42 + i;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
@@ -4614,6 +4631,10 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	if (p_material->shader_data->uses_sss) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_SUBSURFACE_SCATTERING;
 		global_surface_data.sss_used = true;
+	}
+
+	if (p_material->shader_data->uses_thin_sheet) { // lestoroer#gi
+		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_THIN_SHEET;
 	}
 
 	if (p_material->shader_data->uses_screen_texture) {
@@ -5031,7 +5052,7 @@ static RD::FramebufferFormatID _get_reflection_probe_color_framebuffer_format_fo
 	return RD::get_singleton()->framebuffer_format_create(attachments);
 }
 
-static RD::FramebufferFormatID _get_depth_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, bool p_normal_roughness, bool p_voxelgi, bool p_anisotropy = false) { // lestoroer#gi
+static RD::FramebufferFormatID _get_depth_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, bool p_normal_roughness, bool p_voxelgi, bool p_anisotropy = false, bool p_thin_sheet = false) { // lestoroer#gi
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
 	RD::AttachmentFormat attachment;
 	attachment.samples = p_samples;
@@ -5056,7 +5077,7 @@ static RD::FramebufferFormatID _get_depth_framebuffer_format_for_pipeline(bool p
 	}
 
 	if (p_anisotropy) { // lestoroer#gi
-		attachment.format = RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_format();
+		attachment.format = RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_format(p_thin_sheet);
 		attachment.usage_flags = RenderForwardClustered::RenderBufferDataForwardClustered::get_anisotropy_usage_bits(false, multisampling, p_can_be_storage);
 		attachments.push_back(attachment);
 	}
@@ -5223,10 +5244,13 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	}
 
-	if (p_global.use_anisotropy) { // lestoroer#gi
-		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_ANISOTROPY;
-		pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), true, false, true);
-		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	// lestoroer#gi: RG8 and RGBA8 use the same shader but distinct framebuffer formats.
+	for (bool thin_sheet : { false, true }) {
+		if (thin_sheet ? p_global.use_thin_sheet : p_global.use_anisotropy) {
+			pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_ANISOTROPY;
+			pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), true, false, true, thin_sheet);
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		}
 	}
 
 	if (p_global.use_sdfgi) {

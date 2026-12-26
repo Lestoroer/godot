@@ -56,6 +56,8 @@
 #define RB_TEX_VOXEL_GI_MSAA SNAME("voxel_gi_msaa")
 #define RB_TEX_ANISOTROPY SNAME("anisotropy") // lestoroer#gi
 #define RB_TEX_ANISOTROPY_MSAA SNAME("anisotropy_msaa") // lestoroer#gi
+#define RB_TEX_SHEET_MASK SNAME("sheet_mask") // lestoroer#gi
+#define RB_TEX_SHEET_MASK_MSAA SNAME("sheet_mask_msaa") // lestoroer#gi
 
 namespace RendererSceneRenderImplementation {
 
@@ -159,12 +161,16 @@ public:
 		RID get_voxelgi_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI_MSAA, p_layer, 0); }
 
 		// lestoroer#gi
+		bool use_thin_sheet = false;
 		void ensure_anisotropy_texture();
-		bool has_anisotropy() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY); }
-		RID get_anisotropy() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY); }
-		RID get_anisotropy(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY, p_layer, 0); }
-		RID get_anisotropy_msaa() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY_MSAA); }
-		RID get_anisotropy_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_ANISOTROPY_MSAA, p_layer, 0); }
+		StringName material_texture(bool p_msaa) const {
+			if (use_thin_sheet) {
+				return p_msaa ? RB_TEX_SHEET_MASK_MSAA : RB_TEX_SHEET_MASK;
+			}
+			return p_msaa ? RB_TEX_ANISOTROPY_MSAA : RB_TEX_ANISOTROPY;
+		}
+		RID get_anisotropy(bool p_msaa) const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, material_texture(p_msaa)); }
+		RID get_anisotropy(bool p_msaa, uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, material_texture(p_msaa), p_layer, 0); }
 
 		void ensure_fsr2(RendererRD::FSR2Effect *p_effect);
 		RendererRD::FSR2Context *get_fsr2_context() const { return fsr2_context; }
@@ -189,7 +195,7 @@ public:
 		static uint32_t get_normal_roughness_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
 		static RD::DataFormat get_voxelgi_format();
 		static uint32_t get_voxelgi_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
-		static RD::DataFormat get_anisotropy_format(); // lestoroer#gi
+		static RD::DataFormat get_anisotropy_format(bool p_thin_sheet); // lestoroer#gi
 		static uint32_t get_anisotropy_usage_bits(bool p_resolve, bool p_msaa, bool p_storage); // lestoroer#gi
 	};
 
@@ -461,6 +467,7 @@ private:
 		bool used_normal_texture = false;
 		bool used_depth_texture = false;
 		bool used_sss = false;
+		bool used_thin_sheet = false; // lestoroer#gi
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
 
@@ -550,6 +557,7 @@ private:
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_MOTION_VECTOR = 131072,
 			FLAG_USES_STENCIL = 262144,
+			FLAG_USES_THIN_SHEET = 524288, // lestoroer#gi
 		};
 
 		union {
@@ -695,6 +703,7 @@ private:
 				uint32_t use_motion_vectors : 1;
 				uint32_t use_normal_and_roughness : 1;
 				uint32_t use_anisotropy : 1; // lestoroer#gi
+				uint32_t use_thin_sheet : 1; // lestoroer#gi
 				uint32_t use_lightmaps : 1;
 				uint32_t use_voxelgi : 1;
 				uint32_t use_sdfgi : 1;
@@ -861,7 +870,6 @@ protected:
 	// lestoroer#gi
 	Vector<RID> surface_cache_buffers;
 	Callable surface_cache_view_callback;
-	StringName surface_cache_gather_texture = SNAME("gather");
 	void surface_cache_set_context(const Vector<RID> &p_buffers, const Callable &p_view_callback) override { surface_cache_buffers = p_buffers; surface_cache_view_callback = p_view_callback; }
 	virtual bool sun_map_supports_reuse() const override { return true; } // lestoroer#sun
 	void surface_cache_capture(RenderGeometryInstance *p_source, RenderGeometryInstance *p_chart, RID p_framebuffer, const Rect2i &p_region) override;

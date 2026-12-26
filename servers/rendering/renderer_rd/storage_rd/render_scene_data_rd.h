@@ -76,6 +76,10 @@ public:
 	// lestoroer#gi
 	bool surface_cache_enabled = false;
 	bool surface_cache_capture = false;
+	// lestoroer#gi: Only populated by the current view's material prepass and gather.
+	RID surface_cache_material;
+	bool surface_cache_thin_sheet = false;
+	StringName surface_cache_gather_texture;
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
 
