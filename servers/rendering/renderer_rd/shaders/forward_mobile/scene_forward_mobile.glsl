@@ -1122,6 +1122,7 @@ void main() {
 	float specular_highp = 0.5;
 	float surface_cache_transmission = 0.0; // lestoroer#gi
 	vec3 surface_cache_anisotropy = vec3(0.0); // lestoroer#gi
+	float surface_cache_thin_sheet = 0.0; // lestoroer#gi
 	vec3 emission_highp = vec3(0.0);
 	float roughness_highp = 1.0;
 	float rim_highp = 0.0;

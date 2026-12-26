@@ -82,6 +82,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_vertex = false;
 	uses_position = false;
 	uses_sss = false;
+	uses_thin_sheet = false; // lestoroer#gi
 	uses_transmittance = false;
 	uses_time = false;
 	writes_modelview_or_projection = false;
@@ -140,6 +141,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["depth_prepass_alpha"] = &uses_depth_prepass_alpha;
 
 	actions.usage_flag_pointers["SSS_STRENGTH"] = &uses_sss;
+	actions.usage_flag_pointers["SURFACE_CACHE_THIN_SHEET"] = &uses_thin_sheet; // lestoroer#gi
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
@@ -801,6 +803,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		// lestoroer#gi
 		actions.renames["SURFACE_CACHE_SCREEN_TEXTURE"] = "surface_cache_gather";
 		actions.custom_samplers["SURFACE_CACHE_SCREEN_TEXTURE"] = "SAMPLER_LINEAR_CLAMP";
+		// lestoroer#gi
+		actions.renames["SURFACE_CACHE_THIN_SHEET"] = "surface_cache_thin_sheet";
+		actions.renames["SURFACE_CACHE_BACKLIGHT_TEXTURE"] = "surface_cache_backlight";
+		actions.custom_samplers["SURFACE_CACHE_BACKLIGHT_TEXTURE"] = "SAMPLER_LINEAR_CLAMP";
 		actions.renames["SURFACE_CACHE_GATHER_USED"] = "surface_cache_gather_used";
 		actions.usage_defines["SURFACE_CACHE_GATHER_USED"] = "#define SURFACE_CACHE_GATHER_INFO_USED\n#define NORMAL_USED\n";
 		actions.renames["SURFACE_CACHE_IRRADIANCE"] = "surface_cache_input";

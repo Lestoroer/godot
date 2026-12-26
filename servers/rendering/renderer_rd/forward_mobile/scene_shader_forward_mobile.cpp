@@ -741,6 +741,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["SURFACE_CACHE_IRRADIANCE"] = "vec4(0.0)";
 		actions.renames["SURFACE_CACHE_TRANSMISSION"] = "surface_cache_transmission";
 		actions.renames["SURFACE_CACHE_ANISOTROPY"] = "surface_cache_anisotropy";
+		actions.renames["SURFACE_CACHE_THIN_SHEET"] = "surface_cache_thin_sheet"; // lestoroer#gi
 		actions.renames["IRRADIANCE"] = "custom_irradiance_highp";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";

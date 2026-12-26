@@ -7,6 +7,7 @@ layout(set = 1, binding = 40, std430) readonly buffer SurfaceCacheHashRooms { uv
 
 layout(set = 1, binding = 42) uniform texture2D surface_cache_gather;
 layout(set = 1, binding = 43) uniform texture2D surface_cache_reflection;
+layout(set = 1, binding = 44) uniform texture2D surface_cache_backlight; // lestoroer#gi
 
 const float SURFACE_CACHE_HASH_CELL_FALLBACK = 0.08;
 const float SURFACE_CACHE_HASH_ROOM_PROBE = 0.05;

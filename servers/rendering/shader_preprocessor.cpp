@@ -1350,6 +1350,7 @@ void ShaderPreprocessor::_prepare_state(ShaderPreprocessor::State &rp_state, con
 		if (rendering_method == "forward_plus") {
 			insert_builtin_define("CURRENT_RENDERER", _MKSTR(2), rp_state);
 			insert_builtin_define("SURFACE_CACHE_ANISOTROPY_AVAILABLE", _MKSTR(1), rp_state); // lestoroer#gi
+			insert_builtin_define("SURFACE_CACHE_BACKLIGHT_AVAILABLE", _MKSTR(1), rp_state); // lestoroer#gi
 		} else if (rendering_method == "mobile") {
 			insert_builtin_define("CURRENT_RENDERER", _MKSTR(1), rp_state);
 		} else { // gl_compatibility

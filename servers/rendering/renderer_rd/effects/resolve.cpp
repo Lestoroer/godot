@@ -50,6 +50,7 @@ Resolve::Resolve(bool p_prefer_raster_effects) {
 		resolve_modes.push_back("\n#define MODE_RESOLVE_GI\n");
 		resolve_modes.push_back("\n#define MODE_RESOLVE_GI\n#define VOXEL_GI_RESOLVE\n");
 		resolve_modes.push_back("\n#define MODE_RESOLVE_GI\n#define ANISOTROPY_RESOLVE\n"); // lestoroer#gi
+		resolve_modes.push_back("\n#define MODE_RESOLVE_GI\n#define ANISOTROPY_RESOLVE\n#define THIN_SHEET_RESOLVE\n"); // lestoroer#gi
 		resolve_modes.push_back("\n#define MODE_RESOLVE_DEPTH\n");
 
 		resolve.shader.initialize(resolve_modes);
@@ -71,7 +72,7 @@ Resolve::~Resolve() {
 }
 
 // lestoroer#gi
-void Resolve::resolve_gi(RID p_source_depth, RID p_source_normal_roughness, RID p_source_voxel_gi, RID p_source_anisotropy, RID p_dest_depth, RID p_dest_normal_roughness, RID p_dest_voxel_gi, RID p_dest_anisotropy, Vector2i p_screen_size, int p_samples) {
+void Resolve::resolve_gi(RID p_source_depth, RID p_source_normal_roughness, RID p_source_voxel_gi, RID p_source_anisotropy, RID p_dest_depth, RID p_dest_normal_roughness, RID p_dest_voxel_gi, RID p_dest_anisotropy, Vector2i p_screen_size, int p_samples, bool p_thin_sheet) {
 	ERR_FAIL_COND_MSG(prefer_raster_effects, "Can't use the compute shader resolve with the mobile renderer.");
 
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
@@ -92,7 +93,13 @@ void Resolve::resolve_gi(RID p_source_depth, RID p_source_normal_roughness, RID 
 	RD::Uniform u_dest_depth(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_dest_depth }));
 	RD::Uniform u_dest_normal_roughness(RD::UNIFORM_TYPE_IMAGE, 1, Vector<RID>({ p_dest_normal_roughness }));
 
-	ResolveMode mode = p_source_voxel_gi.is_valid() ? RESOLVE_MODE_GI_VOXEL_GI : (p_source_anisotropy.is_valid() ? RESOLVE_MODE_GI_ANISOTROPY : RESOLVE_MODE_GI); // lestoroer#gi
+	// lestoroer#gi
+	ResolveMode mode = RESOLVE_MODE_GI;
+	if (p_source_voxel_gi.is_valid()) {
+		mode = RESOLVE_MODE_GI_VOXEL_GI;
+	} else if (p_source_anisotropy.is_valid()) {
+		mode = p_thin_sheet ? RESOLVE_MODE_GI_THIN_SHEET : RESOLVE_MODE_GI_ANISOTROPY;
+	}
 	RID shader = resolve.shader.version_get_shader(resolve.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 

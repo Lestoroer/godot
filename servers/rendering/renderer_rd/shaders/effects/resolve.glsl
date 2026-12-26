@@ -26,7 +26,11 @@ layout(rg8ui, set = 3, binding = 0) uniform restrict writeonly uimage2D dest_vox
 // lestoroer#gi
 #ifdef ANISOTROPY_RESOLVE
 layout(set = 2, binding = 0) uniform sampler2DMS source_anisotropy;
+#ifdef THIN_SHEET_RESOLVE // lestoroer#gi
+layout(rgba8, set = 3, binding = 0) uniform restrict writeonly image2D dest_anisotropy;
+#else
 layout(rg8, set = 3, binding = 0) uniform restrict writeonly image2D dest_anisotropy;
+#endif
 #endif
 
 #endif
@@ -64,7 +68,7 @@ void main() {
 	uvec2 best_voxel_gi;
 #endif
 #ifdef ANISOTROPY_RESOLVE // lestoroer#gi
-	vec2 best_anisotropy = vec2(127.0 / 255.0);
+	vec4 best_anisotropy = vec4(vec2(127.0 / 255.0), 0.0, 0.0);
 #endif
 
 #if 0
@@ -233,7 +237,7 @@ void main() {
 	best_voxel_gi = texelFetch(source_voxel_gi, pos, best_index).rg;
 #endif
 #ifdef ANISOTROPY_RESOLVE // lestoroer#gi
-	best_anisotropy = texelFetch(source_anisotropy, pos, best_index).rg;
+	best_anisotropy = texelFetch(source_anisotropy, pos, best_index);
 #endif
 
 #endif
@@ -244,7 +248,7 @@ void main() {
 	imageStore(dest_voxel_gi, pos, uvec4(best_voxel_gi, 0, 0));
 #endif
 #ifdef ANISOTROPY_RESOLVE // lestoroer#gi
-	imageStore(dest_anisotropy, pos, vec4(best_anisotropy, 0.0, 0.0));
+	imageStore(dest_anisotropy, pos, best_anisotropy);
 #endif
 
 #endif
