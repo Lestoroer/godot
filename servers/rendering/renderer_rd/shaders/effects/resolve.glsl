@@ -23,6 +23,12 @@ layout(set = 2, binding = 0) uniform usampler2DMS source_voxel_gi;
 layout(rg8ui, set = 3, binding = 0) uniform restrict writeonly uimage2D dest_voxel_gi;
 #endif
 
+// lestoroer#gi
+#ifdef ANISOTROPY_RESOLVE
+layout(set = 2, binding = 0) uniform sampler2DMS source_anisotropy;
+layout(rg8, set = 3, binding = 0) uniform restrict writeonly image2D dest_anisotropy;
+#endif
+
 #endif
 
 layout(push_constant, std430) uniform Params {
@@ -56,6 +62,9 @@ void main() {
 	vec4 best_normal_roughness = vec4(0.0);
 #ifdef VOXEL_GI_RESOLVE
 	uvec2 best_voxel_gi;
+#endif
+#ifdef ANISOTROPY_RESOLVE // lestoroer#gi
+	vec2 best_anisotropy = vec2(127.0 / 255.0);
 #endif
 
 #if 0
@@ -223,6 +232,9 @@ void main() {
 #ifdef VOXEL_GI_RESOLVE
 	best_voxel_gi = texelFetch(source_voxel_gi, pos, best_index).rg;
 #endif
+#ifdef ANISOTROPY_RESOLVE // lestoroer#gi
+	best_anisotropy = texelFetch(source_anisotropy, pos, best_index).rg;
+#endif
 
 #endif
 
@@ -230,6 +242,9 @@ void main() {
 	imageStore(dest_normal_roughness, pos, vec4(best_normal_roughness));
 #ifdef VOXEL_GI_RESOLVE
 	imageStore(dest_voxel_gi, pos, uvec4(best_voxel_gi, 0, 0));
+#endif
+#ifdef ANISOTROPY_RESOLVE // lestoroer#gi
+	imageStore(dest_anisotropy, pos, vec4(best_anisotropy, 0.0, 0.0));
 #endif
 
 #endif

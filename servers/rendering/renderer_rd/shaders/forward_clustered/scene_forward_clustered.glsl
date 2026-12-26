@@ -1029,6 +1029,10 @@ layout(location = 0) out vec4 normal_roughness_output_buffer;
 layout(location = 1) out uvec2 voxel_gi_buffer;
 #endif
 
+#ifdef MODE_RENDER_ANISOTROPY
+layout(location = 1) out vec2 anisotropy_output_buffer; // lestoroer#gi
+#endif
+
 #endif //MODE_RENDER_NORMAL
 #else // RENDER DEPTH
 
@@ -1240,6 +1244,7 @@ void fragment_shader(in SceneData scene_data) {
 	float metallic_highp = 0.0;
 	float specular = 0.5;
 	float surface_cache_transmission = 0.0; // lestoroer#gi
+	vec3 surface_cache_anisotropy = vec3(0.0); // lestoroer#gi
 	vec3 emission = vec3(0.0);
 	float roughness_highp = 1.0;
 	float rim = 0.0;
@@ -3299,7 +3304,8 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #ifdef MODE_RENDER_NORMAL_ROUGHNESS
-	normal_roughness_output_buffer = vec4(encode24(normal) * 0.5 + 0.5, roughness);
+	vec3 encoded_normal = encode24(normal) * 0.5 + 0.5; // lestoroer#gi
+	normal_roughness_output_buffer = vec4(encoded_normal, roughness);
 
 	// We encode the dynamic static into roughness.
 	// Values over 0.5 are dynamic, under 0.5 are static.
@@ -3308,6 +3314,37 @@ void fragment_shader(in SceneData scene_data) {
 		normal_roughness_output_buffer.w = 1.0 - normal_roughness_output_buffer.w;
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
+
+#ifdef MODE_RENDER_ANISOTROPY
+	// lestoroer#gi: Double-angle (cos 2phi, sin 2phi) * strength in Duff-2017 branchless ONB
+	// built from the exact 8-bit quantized view-space normal stored in normal_roughness.
+	anisotropy_output_buffer = vec2(127.0 / 255.0);
+#ifdef SURFACE_CACHE_ANISOTROPY_USED
+	{
+		float aniso_strength = clamp(length(surface_cache_anisotropy), 0.0, 1.0);
+		if (aniso_strength > 0.004) {
+			vec3 nv_raw = round(clamp(encoded_normal, 0.0, 1.0) * 255.0) * (2.0 / 255.0) - 1.0;
+			float nv_len2 = dot(nv_raw, nv_raw);
+			if (nv_len2 > 1e-10) {
+				vec3 nv_q = nv_raw * inversesqrt(nv_len2);
+				vec3 along = surface_cache_anisotropy - nv_q * dot(surface_cache_anisotropy, nv_q);
+				float alen2 = dot(along, along);
+				if (alen2 > 1e-10) {
+					along *= inversesqrt(alen2);
+					float s = nv_q.z >= 0.0 ? 1.0 : -1.0;
+					float a = -1.0 / (s + nv_q.z);
+					float b = nv_q.x * nv_q.y * a;
+					vec3 t0 = vec3(1.0 + s * nv_q.x * nv_q.x * a, s * b, -s * nv_q.x);
+					vec3 b0 = vec3(b, s + nv_q.y * nv_q.y * a, -nv_q.y);
+					float c = dot(along, t0);
+					float sn = dot(along, b0);
+					anisotropy_output_buffer = vec2(c * c - sn * sn, 2.0 * c * sn) * (aniso_strength * (127.0 / 255.0)) + (127.0 / 255.0);
+				}
+			}
+		}
+	}
+#endif
+#endif
 
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
