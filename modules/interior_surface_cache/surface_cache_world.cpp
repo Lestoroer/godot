@@ -370,7 +370,8 @@ String SurfaceCacheWorldRD::render_view(RenderData *data) {
 	mark("SurfaceCache gather begin" + suffix, true);
 	uint64_t start = OS::get_singleton()->get_ticks_usec();
 	Dictionary scene;
-	for (Buffer buffer : { SURFACES, MATERIALS, LIGHTS, WORLD_EVENTS, CHANGES, MOVED_GROUPS }) {
+	// lestoroer#gi: Per-surface capture flags are also read by the optional thin-sheet pass.
+	for (Buffer buffer : { SURFACES, MATERIALS, LIGHTS, WORLD_EVENTS, SURFACE_FLAGS, CHANGES, MOVED_GROUPS }) {
 		scene[buffer_names[buffer]] = buffers[buffer];
 	}
 	scene["tlas"] = acceleration.get_tlas();

@@ -3295,7 +3295,9 @@ void fragment_shader(in SceneData scene_data) {
 	normal_output_buffer.a = bool(scene_data.flags & SCENE_DATA_FLAGS_SURFACE_CACHE_CAPTURE) ? surface_cache_transmission : 0.0;
 	depth_output_buffer = -vertex.z;
 
-	orm_output_buffer.r = ao;
+	// lestoroer#gi: Surface Cache captures (thin sheet, roughness, metallic, specular).
+	// All other material passes keep their original ORM and SSS layout.
+	orm_output_buffer.r = bool(scene_data.flags & SCENE_DATA_FLAGS_SURFACE_CACHE_CAPTURE) ? surface_cache_thin_sheet : ao;
 	orm_output_buffer.g = roughness;
 	orm_output_buffer.b = metallic;
 	orm_output_buffer.a = bool(scene_data.flags & SCENE_DATA_FLAGS_SURFACE_CACHE_CAPTURE) ? specular : sss_strength; // lestoroer#gi
