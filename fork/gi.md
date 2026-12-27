@@ -1,5 +1,11 @@
 # Surface Cache GI
 
+- **Неоднородная индексация текстур материалов и отражений** —
+  [rendering_device_commons.h](../servers/rendering/rendering_device_commons.h),
+  [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
+  [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h),
+  [surface_cache_world.cpp](../modules/interior_surface_cache/surface_cache_world.cpp).
+
 - **Мир GI и его ресурсы** —
   [surface_cache_world.cpp](../modules/interior_surface_cache/surface_cache_world.cpp),
   [surface_cache_world.h](../modules/interior_surface_cache/surface_cache_world.h),

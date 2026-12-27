@@ -2272,6 +2272,15 @@ void TextureStorage::texture_rd_initialize(RID p_texture, const RID &p_rd_textur
 	_texture_format_from_rd(tf.format, imfmt);
 	ERR_FAIL_COND(imfmt.image_format == Image::FORMAT_MAX);
 
+	// Wrapping an existing image cannot make its format mutable. lestoroer#fix
+	if (imfmt.rd_format_srgb != RD::DATA_FORMAT_MAX) {
+		const RD::DataFormat alternate = tf.format == imfmt.rd_format ? imfmt.rd_format_srgb : imfmt.rd_format;
+		if (!tf.shareable_formats.has(alternate)) {
+			imfmt.rd_format = tf.format;
+			imfmt.rd_format_srgb = RD::DATA_FORMAT_MAX;
+		}
+	}
+
 	Texture texture;
 
 	switch (tf.texture_type) {
@@ -2316,12 +2325,6 @@ void TextureStorage::texture_rd_initialize(RID p_texture, const RID &p_rd_textur
 	texture.rd_format = imfmt.rd_format;
 	texture.rd_format_srgb = imfmt.rd_format_srgb;
 	texture.rd_view = rd_view;
-
-	if (imfmt.rd_format_srgb != RD::DATA_FORMAT_MAX) {
-		// Allow creating a shared sRGB texture even if users didn't explicitly add them.
-		RD::get_singleton()->_texture_ensure_shareable_format(p_rd_texture, texture.rd_format);
-		RD::get_singleton()->_texture_ensure_shareable_format(p_rd_texture, texture.rd_format_srgb);
-	}
 
 	// We create a shared texture here even if our view matches, so we don't obtain ownership.
 	texture.rd_texture = RD::get_singleton()->texture_create_shared(rd_view, p_rd_texture);

@@ -774,8 +774,7 @@ namespace respv {
         instructionOutDegrees.clear();
         instructionOrder.clear();
         blocks.clear();
-        blockPreOrderIndices.clear();
-        blockPostOrderIndices.clear();
+        immediateDominators.clear(); // lestoroer#fix
         functions.clear();
         variableOrder.clear();
         results.clear();
@@ -1841,12 +1840,13 @@ namespace respv {
 
         thread_local std::vector<uint32_t> loopMergeBlockStack;
         thread_local std::vector<uint32_t> loopMergeInstructionStack;
-        thread_local std::vector<bool> preOrderVisitedBlocks;
-        thread_local std::vector<bool> postOrderVisitedBlocks;
+        // Keep actual control flow separate from the acyclic instruction dependencies. lestoroer#fix
+        std::vector<uint32_t> successors(blocks.size(), UINT32_MAX);
+        std::vector<uint32_t> predecessors(blocks.size(), UINT32_MAX);
+        std::vector<ListNode> edges;
+        edges.reserve(blocks.size() * 3);
         loopMergeBlockStack.clear();
         loopMergeInstructionStack.clear();
-        preOrderVisitedBlocks.clear();
-        postOrderVisitedBlocks.clear();
 
         bool foundOpSwitch = false;
         const uint32_t *dataWords = reinterpret_cast<const uint32_t *>(pData);
@@ -1938,6 +1938,17 @@ namespace respv {
                     if (results[labelId].instructionIndex == UINT32_MAX) {
                         fprintf(stderr, "SPIR-V Parsing error. Invalid Operand ID: %u.\n", labelId);
                         return false;
+                    }
+
+                    // Only terminators transfer control. Include back edges, but not merge declarations. lestoroer#fix
+                    if (SpvOpIsTerminator(opCode)) {
+                        const uint32_t from = instructions[i].blockIndex;
+                        const uint32_t to = instructions[results[labelId].instructionIndex].blockIndex;
+                        if ((from >= blocks.size()) || (to >= blocks.size())) {
+                            return false;
+                        }
+                        successors[from] = addToList(to, successors[from], edges);
+                        predecessors[to] = addToList(from, predecessors[to], edges);
                     }
 
                     // Make sure this label not pointing back to the loop header while on a loop merge.
@@ -2039,58 +2050,73 @@ namespace respv {
             }
         }
         
-        // Do a pre-order and post-order traversal of the tree starting from each function. These indices are
-        // later used to figure out whether instructions dominate other instructions when doing optimizations.
-        thread_local std::vector<uint32_t> blockIndexStack;
-        thread_local std::vector<uint32_t> blockAdjacentStack;
-        uint32_t preOrderIndex = 0;
-        uint32_t postOrderIndex = 0;
-        blockPreOrderIndices.resize(blocks.size(), 0);
-        blockPostOrderIndices.resize(blocks.size(), 0);
-        preOrderVisitedBlocks.resize(blocks.size(), false);
-        postOrderVisitedBlocks.resize(blocks.size(), false);
-        for (uint32_t i = 0; i < uint32_t(functions.size()); i++) {
-            const Function &function = functions[i];
-            const Instruction &functionLabelInstruction = instructions[function.labelInstructionIndex];
-            blockIndexStack.clear();
-            blockAdjacentStack.clear();
-            blockIndexStack.emplace_back(functionLabelInstruction.blockIndex);
-            blockAdjacentStack.emplace_back(UINT32_MAX);
-            while (!blockIndexStack.empty()) {
-                uint32_t blockIndex = blockIndexStack.back();
-                uint32_t blockAdjacentIndex = blockAdjacentStack.back();
-                blockIndexStack.pop_back();
-                blockAdjacentStack.pop_back();
-
-                uint32_t terminatorInstructorIndex = blocks[blockIndex].terminatorInstructionIndex;
-                if (!preOrderVisitedBlocks[blockIndex]) {
-                    blockPreOrderIndices[blockIndex] = preOrderIndex++;
-                    blockAdjacentIndex = instructionAdjacentListIndices[terminatorInstructorIndex];
-                    preOrderVisitedBlocks[blockIndex] = true;
-                }
-
-                if ((blockAdjacentIndex == UINT32_MAX) && !postOrderVisitedBlocks[blockIndex]) {
-                    blockPostOrderIndices[blockIndex] = postOrderIndex++;
-                    postOrderVisitedBlocks[blockIndex] = true;
-                }
-                
-                while (blockAdjacentIndex != UINT32_MAX) {
-                    const ListNode &adjacentListNode = listNodes[blockAdjacentIndex];
-                    const Instruction &adjacentInstruction = instructions[adjacentListNode.instructionIndex];
-                    SpvOp adjacentOpCode = SpvOp(dataWords[adjacentInstruction.wordIndex] & 0xFFFFU);
-                    if (adjacentOpCode == SpvOpLabel) {
-                        blockIndexStack.emplace_back(blockIndex);
-                        blockAdjacentStack.emplace_back(adjacentListNode.nextListIndex);
-                        blockIndexStack.emplace_back(adjacentInstruction.blockIndex);
-                        blockAdjacentStack.emplace_back(UINT32_MAX);
-                        blockAdjacentIndex = UINT32_MAX;
-                    }
-                    else {
-                        blockAdjacentIndex = adjacentListNode.nextListIndex;
+        // A DFS ancestor need not dominate a join. Compute immediate dominators by
+        // intersecting predecessor chains in reverse postorder (Cooper, Harvey, Kennedy). lestoroer#fix
+        immediateDominators.assign(blocks.size(), UINT32_MAX);
+        std::vector<uint32_t> postorder;
+        std::vector<uint32_t> rank(blocks.size(), UINT32_MAX);
+        std::vector<uint32_t> stack;
+        std::vector<bool> visited(blocks.size(), false);
+        for (const Function &function : functions) {
+            if (function.labelInstructionIndex == UINT32_MAX) {
+                continue;
+            }
+            const uint32_t entry = instructions[function.labelInstructionIndex].blockIndex;
+            if (entry >= blocks.size()) {
+                return false;
+            }
+            immediateDominators[entry] = entry;
+            visited[entry] = true;
+            stack.emplace_back(entry);
+            while (!stack.empty()) {
+                const uint32_t block = stack.back();
+                uint32_t &edge = successors[block];
+                if (edge == UINT32_MAX) {
+                    rank[block] = uint32_t(postorder.size());
+                    postorder.emplace_back(block);
+                    stack.pop_back();
+                } else {
+                    const uint32_t child = edges[edge].instructionIndex;
+                    edge = edges[edge].nextListIndex;
+                    if (!visited[child]) {
+                        visited[child] = true;
+                        stack.emplace_back(child);
                     }
                 }
             }
         }
+
+        bool changed;
+        do {
+            changed = false;
+            for (auto it = postorder.rbegin(); it != postorder.rend(); ++it) {
+                const uint32_t block = *it;
+                if (immediateDominators[block] == block) {
+                    continue;
+                }
+                uint32_t parent = UINT32_MAX;
+                for (uint32_t edge = predecessors[block]; edge != UINT32_MAX; edge = edges[edge].nextListIndex) {
+                    uint32_t pred = edges[edge].instructionIndex;
+                    if (immediateDominators[pred] == UINT32_MAX) {
+                        continue;
+                    }
+                    if (parent == UINT32_MAX) {
+                        parent = pred;
+                    }
+                    while (parent != pred) {
+                        uint32_t &lower = rank[parent] < rank[pred] ? parent : pred;
+                        if (immediateDominators[lower] == lower) {
+                            return false;
+                        }
+                        lower = immediateDominators[lower];
+                    }
+                }
+                if (immediateDominators[block] != parent) {
+                    immediateDominators[block] = parent;
+                    changed = true;
+                }
+            }
+        } while (changed);
 
         if (foundOpSwitch && (defaultSwitchOpConstantInt == UINT32_MAX)) {
             fprintf(stderr, "Unable to find an OpConstantInt to use as replacement for switches. Adding this instruction automatically is not supported yet.\n");
@@ -3090,15 +3116,19 @@ namespace respv {
         if (pInstructionA.blockIndex == pInstructionB.blockIndex) {
             return pInstructionA.wordIndex < pInstructionB.wordIndex;
         }
-        // If the blocks are different, compare the indices of the pre-order and post-order traversal
-        // to determine whether it dominates the other block.
-        else {
-            const uint32_t aPreIndex = pShader.blockPreOrderIndices[pInstructionA.blockIndex];
-            const uint32_t bPreIndex = pShader.blockPreOrderIndices[pInstructionB.blockIndex];
-            const uint32_t aPostIndex = pShader.blockPostOrderIndices[pInstructionA.blockIndex];
-            const uint32_t bPostIndex = pShader.blockPostOrderIndices[pInstructionB.blockIndex];
-            return (aPreIndex < bPreIndex) && (aPostIndex > bPostIndex);
+        // Unreachable blocks have no dominator. lestoroer#fix
+        uint32_t block = pInstructionB.blockIndex;
+        while (block != UINT32_MAX) {
+            const uint32_t parent = pShader.immediateDominators[block];
+            if (parent == block) {
+                break;
+            }
+            if ((parent != UINT32_MAX) && (parent == pInstructionA.blockIndex)) {
+                return true;
+            }
+            block = parent;
         }
+        return false;
     }
 
     static bool optimizerRemoveUnusedVariables(OptimizerContext &rContext) {

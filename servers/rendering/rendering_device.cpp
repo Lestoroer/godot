@@ -349,7 +349,14 @@ void RenderingDevice::_tlas_remove_blas_dependencies(AccelerationStructure *p_tl
 	p_tlas->acceleration_structure_dependencies.clear();
 }
 
+// lestoroer#ray-query
+bool RenderingDevice::_is_blas_input(const Buffer &p_buffer) const {
+	return p_buffer.usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT) &&
+			(p_buffer.usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT) || !has_feature(SUPPORTS_BUFFER_DEVICE_ADDRESS));
+}
+
 RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) {
+	ERR_FAIL_COND_V_MSG(p_geometries.is_empty(), RID(), "BLAS creation requires at least one geometry."); // lestoroer#ray-query
 	ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_RAYTRACING_PIPELINE) && !has_feature(SUPPORTS_RAY_QUERY), RID(), "The current rendering device has neither raytracing pipeline nor ray query support.");
 
 	thread_local LocalVector<RDD::AccelerationStructureGeometry> rdd_geometries;
@@ -374,6 +381,7 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 		Buffer *vertex_buffer = vertex_buffer_owner.get_or_null(rd_geometry.vertex_buffer);
 		ERR_FAIL_NULL_V(vertex_buffer, RID());
+		ERR_FAIL_COND_V_MSG(!_is_blas_input(*vertex_buffer), RID(), "BLAS input requires the acceleration structure build input flag and, when supported, the device address flag."); // lestoroer#ray-query
 
 		ERR_FAIL_COND_V_MSG((rd_geometry.vertex_offset + rd_geometry.vertex_count * rd_geometry.vertex_stride) > vertex_buffer->size, RID(), "The specified vertex offset and count are outside the range of the vertex buffer.");
 		ERR_FAIL_COND_V_MSG(rd_geometry.vertex_format >= DataFormat::DATA_FORMAT_MAX, RID(), "An invalid vertex format was specified.");
@@ -396,6 +404,7 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 		if (rd_geometry.index_buffer.is_valid()) {
 			IndexBuffer *index_buffer = index_buffer_owner.get_or_null(rd_geometry.index_buffer);
 			ERR_FAIL_NULL_V(index_buffer, RID());
+			ERR_FAIL_COND_V_MSG(!_is_blas_input(*index_buffer), RID(), "BLAS input requires the acceleration structure build input flag and, when supported, the device address flag."); // lestoroer#ray-query
 
 			uint32_t index_stride = (index_buffer->format == INDEX_BUFFER_FORMAT_UINT32 ? sizeof(uint32_t) : sizeof(uint16_t));
 			ERR_FAIL_COND_V_MSG((rd_geometry.index_offset + rd_geometry.index_count * index_stride) > index_buffer->size, RID(), "The specified index offset and count are outside the range of the index buffer.");
@@ -451,30 +460,20 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	return id;
 }
 
-BitField<RDD::BufferUsageBits> RenderingDevice::_creation_to_usage_bits(BitField<RD::BufferCreationBits> p_creation_bits) {
-	BitField<RDD::BufferUsageBits> usage = 0;
-
+// lestoroer#ray-query
+bool RenderingDevice::_apply_buffer_creation_bits(Buffer &r_buffer, BitField<BufferCreationBits> p_creation_bits) const {
 	if (p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT)) {
-		usage.set_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
+		r_buffer.usage.set_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
 	}
-
 	if (p_creation_bits.has_flag(BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
-#ifdef DEBUG_ENABLED
-		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_BUFFER_DEVICE_ADDRESS), 0,
-				"The GPU doesn't support buffer address flag.");
-#endif
-		usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
+		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_BUFFER_DEVICE_ADDRESS), false, "The GPU doesn't support buffer device addresses.");
+		r_buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
 	}
-
 	if (p_creation_bits.has_flag(BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)) {
-#ifdef DEBUG_ENABLED
-		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_RAYTRACING_PIPELINE) && !has_feature(SUPPORTS_RAY_QUERY), 0,
-				"The GPU doesn't support acceleration structure build input flag.");
-#endif
-		usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_RAYTRACING_PIPELINE) && !has_feature(SUPPORTS_RAY_QUERY), false, "The GPU doesn't support acceleration structure build inputs.");
+		r_buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 	}
-
-	return usage;
+	return true;
 }
 
 RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags) {
@@ -611,6 +610,7 @@ Error RenderingDevice::blas_build_with_vertex_buffers(RID p_blas, Span<RID> p_ve
 	for (uint64_t i = 0; i < p_vertex_buffers.size(); i++) {
 		Buffer *vb = vertex_buffer_owner.get_or_null(p_vertex_buffers[i]);
 		ERR_FAIL_NULL_V_MSG(vb, ERR_INVALID_PARAMETER, "Vertex buffer argument is not valid.");
+		ERR_FAIL_COND_V_MSG(!_is_blas_input(*vb), ERR_INVALID_PARAMETER, "BLAS input requires the acceleration structure build input flag and, when supported, the device address flag."); // lestoroer#ray-query
 		ERR_FAIL_COND_V_MSG(vb->size < blas->vertex_range_ends[i], ERR_INVALID_PARAMETER, "Vertex buffer is smaller than the geometry the BLAS was created for.");
 		_check_transfer_worker_buffer(vb);
 		if (vb->draw_tracker != nullptr) {
@@ -1648,21 +1648,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	if (p_usage.has_flag(STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)) {
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_INDIRECT_BIT);
 	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
-#ifdef DEBUG_ENABLED
-		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_BUFFER_DEVICE_ADDRESS), RID(),
-				"The GPU doesn't support buffer address flag.");
-#endif
-
-		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
-	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)) {
-#ifdef DEBUG_ENABLED
-		ERR_FAIL_COND_V_MSG(!has_feature(SUPPORTS_RAYTRACING_PIPELINE) && !has_feature(SUPPORTS_RAY_QUERY), RID(),
-				"The GPU doesn't support acceleration structure build input flag.");
-#endif
-		buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
-	}
+	ERR_FAIL_COND_V(!_apply_buffer_creation_bits(buffer, p_creation_bits), RID()); // lestoroer#ray-query
 
 	buffer.alloc_type = _get_buffer_alloc_type(!p_data.is_empty(), Thread::get_caller_id());
 
@@ -2409,6 +2395,8 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 				RDD::TextureBarrier tb;
 				tb.texture = texture->driver_id;
 				tb.src_access = RDD::BARRIER_ACCESS_COPY_WRITE_BIT;
+				// No graph tracker will add a dependency before the first shader read. lestoroer#fix
+				tb.dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT;
 				tb.prev_layout = p_dst_layout;
 				tb.next_layout = RDD::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				tb.subresources.aspect = texture->barrier_aspect_flags;
@@ -2768,14 +2756,6 @@ uint32_t RenderingDevice::_texture_vrs_method_to_usage_bits() const {
 			return 0;
 		default:
 			return 0;
-	}
-}
-
-void RenderingDevice::_texture_ensure_shareable_format(RID p_texture, const DataFormat &p_shareable_format) {
-	Texture *texture = texture_owner.get_or_null(p_texture);
-	ERR_FAIL_NULL(texture);
-	if (!texture->allowed_shared_formats.has(p_shareable_format)) {
-		texture->allowed_shared_formats.push_back(p_shareable_format);
 	}
 }
 
@@ -4046,21 +4026,13 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	Buffer buffer;
 	buffer.size = p_size_bytes;
 	buffer.usage = RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_VERTEX_BIT;
-	if (p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT)) {
-		buffer.usage.set_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
-	}
 	if (p_creation_bits.has_flag(BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT)) {
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT);
 
 		// Persistent buffers expect frequent CPU -> GPU writes, so GPU writes should avoid the same path.
 		buffer.usage.clear_flag(RDD::BUFFER_USAGE_TRANSFER_TO_BIT);
 	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
-		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
-	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)) {
-		buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
-	}
+	ERR_FAIL_COND_V(!_apply_buffer_creation_bits(buffer, p_creation_bits), RID()); // lestoroer#ray-query
 
 	buffer.alloc_type = _get_buffer_alloc_type(!p_data.is_empty(), Thread::get_caller_id());
 
@@ -4270,15 +4242,7 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 #endif
 	index_buffer.size = size_bytes;
 	index_buffer.usage = (RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_INDEX_BIT);
-	if (p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT)) {
-		index_buffer.usage.set_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
-	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
-		index_buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
-	}
-	if (p_creation_bits.has_flag(BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)) {
-		index_buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
-	}
+	ERR_FAIL_COND_V(!_apply_buffer_creation_bits(index_buffer, p_creation_bits), RID()); // lestoroer#ray-query
 
 	index_buffer.alloc_type = _get_buffer_alloc_type(!p_data.is_empty(), Thread::get_caller_id());
 

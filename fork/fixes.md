@@ -36,3 +36,30 @@
 
 - **Экземпляр, который не рисовали после переноса (например, дальний уровень детализации), при первом показе не считается движущимся** —
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp).
+
+- **Запрос отчёта о потере устройства Vulkan и остановка до повторного использования незавершённого кадра** —
+  [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
+  [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h).
+
+- **Исходные стадии барьера при смене способа чтения буфера** —
+  [rendering_device_graph.cpp](../servers/rendering/rendering_device_graph.cpp).
+
+- **Проверка доминирования блоков при оптимизации загрузок в re-spirv** —
+  [re-spirv.cpp](../thirdparty/re-spirv/re-spirv.cpp),
+  [re-spirv.h](../thirdparty/re-spirv/re-spirv.h),
+  [тест условной записи](../tests/servers/rendering/test_spirv_dominance.cpp).
+
+- **Формат по умолчанию для usampler2D и разрешённые представления текстур RenderingDevice** —
+  [material_storage.cpp](../servers/rendering/renderer_rd/storage_rd/material_storage.cpp),
+  [texture_storage.cpp](../servers/rendering/renderer_rd/storage_rd/texture_storage.cpp),
+  [rendering_device.cpp](../servers/rendering/rendering_device.cpp),
+  [rendering_device.h](../servers/rendering/rendering_device.h).
+
+- **Копирование скорости для TAA в формате RG16F с внутренним разрешением рендера** —
+  [taa.cpp](../servers/rendering/renderer_rd/effects/taa.cpp),
+  [copy_effects.cpp](../servers/rendering/renderer_rd/effects/copy_effects.cpp),
+  [copy_effects.h](../servers/rendering/renderer_rd/effects/copy_effects.h),
+  [copy.glsl](../servers/rendering/renderer_rd/shaders/effects/copy.glsl).
+
+- **Переход после загрузки текстуры без трекера графа делает данные видимыми при первом чтении из шейдера** —
+  [rendering_device.cpp](../servers/rendering/rendering_device.cpp).

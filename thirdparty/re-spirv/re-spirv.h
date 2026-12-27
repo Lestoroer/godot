@@ -176,8 +176,7 @@ namespace respv {
         std::vector<uint32_t> instructionOutDegrees;
         std::vector<uint32_t> instructionOrder;
         std::vector<Block> blocks;
-        std::vector<uint32_t> blockPreOrderIndices;
-        std::vector<uint32_t> blockPostOrderIndices;
+        std::vector<uint32_t> immediateDominators; // lestoroer#fix
         std::vector<Function> functions;
         std::vector<uint32_t> variableOrder;
         std::vector<Result> results;

@@ -126,6 +126,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 
 		// Debug device fault.
 		PFN_vkGetDeviceFaultInfoEXT GetDeviceFaultInfoEXT = nullptr;
+		PFN_vkGetBufferDeviceAddress GetBufferDeviceAddress = nullptr; // lestoroer#ray-query
 
 		// Raytracing extensions.
 		PFN_vkCreateAccelerationStructureKHR CreateAccelerationStructureKHR = nullptr;
@@ -165,10 +166,15 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	bool ray_query_support = false;
+	bool sampled_image_array_non_uniform_indexing = false; // lestoroer#gi
 	bool ray_tracing_position_fetch_support = false; // Fork(Lestoroer)
 	RaytracingCapabilities raytracing_capabilities;
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
+	// lestoroer#fix
+	void _check_device_lost(VkResult p_result, const char *p_operation);
+	Mutex device_loss_mutex;
+	bool device_loss_reported = false;
 	bool framebuffer_depth_resolve = false;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
