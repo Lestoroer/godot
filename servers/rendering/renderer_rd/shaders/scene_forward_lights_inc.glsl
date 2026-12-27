@@ -310,7 +310,9 @@ float quick_hash(vec2 pos) {
 }
 
 // lestoroer#sun
-half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count, float depth_spread) {
+const float SUN_MIN_RECEIVER_DEPTH = 0.00003;
+
+half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count, float depth_spread, vec2 receiver_gradient) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
 
@@ -338,8 +340,11 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
+		vec2 tap = disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy;
 		float sample_depth = depth + depth_spread * (fract(phase + float(i) * (5.0 / 16.0)) - 0.5);
-		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy), sample_depth, 1.0));
+		// lestoroer#sun: Compare at the receiver plane under this tap; zero is clear in reverse Z.
+		sample_depth = max(sample_depth + dot(tap, receiver_gradient), min(depth, SUN_MIN_RECEIVER_DEPTH));
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * tap, sample_depth, 1.0));
 	}
 
 	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
@@ -347,7 +352,7 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 
 // lestoroer#sun
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
-	return sample_directional_pcf_shadow(shadow, shadow_pixel_size, coord, taa_frame_count, 0.0);
+	return sample_directional_pcf_shadow(shadow, shadow_pixel_size, coord, taa_frame_count, 0.0, vec2(0.0));
 }
 
 half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, float taa_frame_count) {
