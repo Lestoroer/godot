@@ -35,3 +35,9 @@
   [rendering_device_driver_metal.h](../drivers/metal/rendering_device_driver_metal.h).
 
 Общие исправления существующего RT — [fixes](fixes.md).
+
+- **Проверка входных буферов BLAS при создании и замене геометрии** —
+  [rendering_device.cpp](../servers/rendering/rendering_device.cpp),
+  [rendering_device.h](../servers/rendering/rendering_device.h),
+  [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
+  [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h).

@@ -1086,8 +1086,10 @@ RID MaterialStorage::MaterialData::get_default_texture_id(ShaderLanguage::DataTy
 	RID rd_texture;
 
 	switch (p_type) {
+		case ShaderLanguage::TYPE_USAMPLER2D: { // lestoroer#fix
+			rd_texture = texture_storage->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_2D_UINT);
+		} break;
 		case ShaderLanguage::TYPE_ISAMPLER2D:
-		case ShaderLanguage::TYPE_USAMPLER2D:
 		case ShaderLanguage::TYPE_SAMPLEREXT:
 		case ShaderLanguage::TYPE_SAMPLER2D: {
 			switch (p_hint) {

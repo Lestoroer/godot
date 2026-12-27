@@ -30,7 +30,7 @@ static constexpr uint32_t TEX_FLAG_HAS_EMISSION = 1u << 3;
 static constexpr uint32_t TEX_FLAG_PAINT_MASK = 1u << 4;
 static constexpr uint32_t TEX_FLAG_RECOLOR_MASK_ALPHA = 1u << 5;
 static constexpr uint32_t PAGE_BYTES = 2097152;
-static constexpr uint32_t RAY_GEOMETRY_BITS = RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
+static constexpr uint32_t RAY_GEOMETRY_BITS = RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT;
 static constexpr uint32_t POSED_VERTEX_BITS = RD::BUFFER_CREATION_AS_STORAGE_BIT | RAY_GEOMETRY_BITS;
 
 static uint32_t round_up(uint32_t value, uint32_t step) {
@@ -106,6 +106,12 @@ bool SurfaceCacheWorldRD::initialize_gpu() {
 	}
 	if (!device->has_feature(RD::SUPPORTS_RAY_TRACING_POSITION_FETCH)) {
 		return fail("Surface Cache requires ray tracing position fetch (VK_KHR_ray_tracing_position_fetch)");
+	}
+	if (!device->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+		return fail("Surface Cache requires buffer device addresses");
+	}
+	if (!device->has_feature(RD::SUPPORTS_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING)) {
+		return fail("Surface Cache requires non-uniform indexing of sampled image arrays");
 	}
 	const char *names[] = { "pose_vertices", "material_resolve" };
 	for (int i = 0; i < PASS_COUNT; ++i) {

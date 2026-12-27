@@ -596,6 +596,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, false);
 	// lestoroer#ray-query
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, false); // lestoroer#gi
 	_register_requested_device_extension(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
@@ -942,7 +943,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDevice16BitStorageFeaturesKHR storage_feature = {};
 		VkPhysicalDeviceMultiviewFeatures multiview_features = {};
 		VkPhysicalDevicePipelineCreationCacheControlFeatures pipeline_cache_control_features = {};
-		VkPhysicalDeviceVulkanMemoryModelFeatures memory_model_features = {};
+		VkPhysicalDeviceFaultFeaturesEXT fault_features = {}; // lestoroer#fix
+		VkPhysicalDeviceDescriptorIndexingFeatures indexing_features = {}; // lestoroer#gi
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features = {};
 		VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 		VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR position_fetch_features = {}; // lestoroer#ray-query
@@ -1009,10 +1011,18 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &pipeline_cache_control_features;
 		}
 
-		if (enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
-			memory_model_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
-			memory_model_features.pNext = next_features;
-			next_features = &memory_model_features;
+		// lestoroer#fix
+		if (enabled_device_extension_names.has(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+			fault_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+			fault_features.pNext = next_features;
+			next_features = &fault_features;
+		}
+
+		// lestoroer#gi
+		if (!use_1_2_features && enabled_device_extension_names.has(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+			indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+			indexing_features.pNext = next_features;
+			next_features = &indexing_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
@@ -1066,9 +1076,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 				shader_capabilities.shader_float16_is_supported = device_features_vk_1_2.shaderFloat16;
 				shader_capabilities.shader_int8_is_supported = device_features_vk_1_2.shaderInt8;
 			}
-			if (enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
-				buffer_device_address_support = device_features_vk_1_2.bufferDeviceAddress;
-			}
+			buffer_device_address_support = device_features_vk_1_2.bufferDeviceAddress; // lestoroer#ray-query
 			if (enabled_device_extension_names.has(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) {
 				vulkan_memory_model_support = device_features_vk_1_2.vulkanMemoryModel;
 				vulkan_memory_model_device_scope_support = device_features_vk_1_2.vulkanMemoryModelDeviceScope;
@@ -1124,9 +1132,9 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			pipeline_cache_control_support = pipeline_cache_control_features.pipelineCreationCacheControl;
 		}
 
-		if (enabled_device_extension_names.has(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
-			device_fault_support = true;
-		}
+		device_fault_support = fault_features.deviceFault; // lestoroer#fix
+		// lestoroer#gi
+		sampled_image_array_non_uniform_indexing = use_1_2_features ? device_features_vk_1_2.shaderSampledImageArrayNonUniformIndexing : indexing_features.shaderSampledImageArrayNonUniformIndexing;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 		if (enabled_device_extension_names.has(VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME)) {
 			device_memory_report_support = true;
@@ -1448,9 +1456,19 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &pipeline_cache_control_features;
 	}
 
+	// lestoroer#gi
+	VkPhysicalDeviceDescriptorIndexingFeatures indexing_features = {};
+	if (sampled_image_array_non_uniform_indexing) {
+		indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+		indexing_features.pNext = create_info_next;
+		indexing_features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+		create_info_next = &indexing_features;
+	}
+
 	VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
 	if (device_fault_support) {
 		device_fault_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+		device_fault_features.deviceFault = VK_TRUE; // lestoroer#fix
 		device_fault_features.pNext = create_info_next;
 		create_info_next = &device_fault_features;
 	}
@@ -1595,9 +1613,21 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			device_functions.DebugMarkerSetObjectNameEXT = (PFN_vkDebugMarkerSetObjectNameEXT)functions.GetDeviceProcAddr(vk_device, "vkDebugMarkerSetObjectNameEXT");
 		}
 
+		// lestoroer#ray-query
+		if (buffer_device_address_support) {
+			if (physical_device_properties.apiVersion >= VK_API_VERSION_1_2) {
+				device_functions.GetBufferDeviceAddress = PFN_vkGetBufferDeviceAddress(functions.GetDeviceProcAddr(vk_device, "vkGetBufferDeviceAddress"));
+			}
+			if (!device_functions.GetBufferDeviceAddress && enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
+				device_functions.GetBufferDeviceAddress = PFN_vkGetBufferDeviceAddress(functions.GetDeviceProcAddr(vk_device, "vkGetBufferDeviceAddressKHR"));
+			}
+			ERR_FAIL_NULL_V_MSG(device_functions.GetBufferDeviceAddress, ERR_CANT_CREATE, "Missing Vulkan buffer device address function.");
+		}
+
 		// Debug device fault extension.
 		if (device_fault_support) {
 			device_functions.GetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)functions.GetDeviceProcAddr(vk_device, "vkGetDeviceFaultInfoEXT");
+			print_verbose(vformat("Vulkan deviceFault enabled, fault query available: %s.", device_functions.GetDeviceFaultInfoEXT != nullptr)); // lestoroer#fix
 		}
 
 		// Device raytracing extensions.
@@ -2261,12 +2291,13 @@ void RenderingDeviceDriverVulkan::buffer_flush(BufferID p_buffer) {
 }
 
 uint64_t RenderingDeviceDriverVulkan::buffer_get_device_address(BufferID p_buffer) {
+	ERR_FAIL_NULL_V(device_functions.GetBufferDeviceAddress, 0); // lestoroer#ray-query
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
 	VkBufferDeviceAddressInfo address_info = {};
 	address_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
 	address_info.pNext = nullptr;
 	address_info.buffer = buf_info->vk_buffer;
-	return vkGetBufferDeviceAddress(vk_device, &address_info);
+	return device_functions.GetBufferDeviceAddress(vk_device, &address_info); // lestoroer#ray-query
 }
 
 /*****************/
@@ -3160,13 +3191,18 @@ RDD::FenceID RenderingDeviceDriverVulkan::fence_create() {
 Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
+	// The frame and transfer paths reuse resources as soon as fence_wait returns. lestoroer#fix
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
-		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
+		fence_status = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		_check_device_lost(fence_status, "vkWaitForFences");
+	} else {
+		_check_device_lost(fence_status, "vkGetFenceStatus");
 	}
+	CRASH_COND_MSG(fence_status != VK_SUCCESS, vformat("Cannot reuse resources after Vulkan fence error %d.", fence_status));
 
 	VkResult err = vkResetFences(vk_device, 1, &fence->vk_fence);
-	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't reset Vulkan fence (VkResult error %d).", err));
+	_check_device_lost(err, "vkResetFences");
+	CRASH_COND_MSG(err != VK_SUCCESS, vformat("Couldn't reset Vulkan fence (VkResult error %d).", err));
 
 	if (fence->queue_signaled_from != nullptr) {
 		// Release all semaphores that the command queue associated to the fence waited on the last time it was submitted.
@@ -3372,10 +3408,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
 		device_queue.submit_mutex.unlock();
 
-		if (err == VK_ERROR_DEVICE_LOST) {
-			print_lost_device_info();
-			CRASH_NOW_MSG("Vulkan device was lost. This could be due to a driver issue, a hardware issue, or the driver resetting itself because it was unresponsive for too long (TDR).");
-		}
+		_check_device_lost(err, "vkQueueSubmit"); // lestoroer#fix
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't submit to Vulkan queue (VkResult error %d).", err));
 
 		if (fence != nullptr && !command_queue->pending_semaphores_for_fence.is_empty()) {
@@ -3433,11 +3466,14 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 
 		device_queue.submit_mutex.unlock();
 
+		_check_device_lost(err, "vkQueuePresentKHR"); // lestoroer#fix
+
 		// Set the index to an invalid value. If any of the swap chains returned out of date, indicate it should be resized the next time it's acquired.
 		bool any_result_is_out_of_date = false;
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swap_chain->image_index = UINT_MAX;
+			_check_device_lost(results[i], "vkQueuePresentKHR (swapchain)"); // lestoroer#fix
 			if (results[i] == VK_ERROR_OUT_OF_DATE_KHR) {
 				context_driver->surface_set_needs_resize(swap_chain->surface, true);
 				any_result_is_out_of_date = true;
@@ -4133,6 +4169,7 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
 	err = device_functions.AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	_check_device_lost(err, "vkAcquireNextImageKHR"); // lestoroer#fix
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
 		// Out of date leaves the semaphore in a signaled state that will never finish, so it's necessary to recreate it.
 		bool semaphore_recreated = _recreate_image_semaphore(command_queue, semaphore_index, true);
@@ -7104,8 +7141,22 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 #endif
 }
 
+// lestoroer#fix
+void RenderingDeviceDriverVulkan::_check_device_lost(VkResult p_result, const char *p_operation) {
+	if (unlikely(p_result == VK_ERROR_DEVICE_LOST)) {
+		// A second failing queue must not terminate the process while the report is being written.
+		MutexLock lock(device_loss_mutex);
+		if (!device_loss_reported) {
+			device_loss_reported = true;
+			_err_print_error_asap(String("VK_ERROR_DEVICE_LOST at ") + p_operation);
+			print_lost_device_info();
+		}
+		CRASH_NOW_MSG("Vulkan device was lost. Cannot continue using the device.");
+	}
+}
+
 void RenderingDeviceDriverVulkan::on_device_lost() const {
-	if (device_functions.GetDeviceFaultInfoEXT == nullptr) {
+	if (!device_fault_support || device_functions.GetDeviceFaultInfoEXT == nullptr) { // lestoroer#fix
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "VK_EXT_device_fault not available.");
 		return;
 	}
@@ -7129,20 +7180,27 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 			fault_counts.addressInfoCount
 			? (VkDeviceFaultAddressInfoEXT *)memalloc(fault_counts.addressInfoCount * sizeof(VkDeviceFaultAddressInfoEXT))
 			: nullptr;
+	// Retain the actual capacities even if a failing driver changes the counts. lestoroer#fix
+	const uint32_t vendor_capacity = fault_info.pVendorInfos ? fault_counts.vendorInfoCount : 0;
+	const uint32_t address_capacity = fault_info.pAddressInfos ? fault_counts.addressInfoCount : 0;
+	fault_counts.vendorInfoCount = vendor_capacity;
+	fault_counts.addressInfoCount = address_capacity;
 	fault_counts.vendorBinarySize = 0;
 	vkres = device_functions.GetDeviceFaultInfoEXT(vk_device, &fault_counts, &fault_info);
-	if (vkres != VK_SUCCESS) {
-		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "vkGetDeviceFaultInfoEXT returned " + itos(vkres) + " when getting fault info, skipping VK_EXT_device_fault report...");
+	// lestoroer#fix
+	if (vkres != VK_SUCCESS && vkres != VK_INCOMPLETE) {
+		err_msg = "vkGetDeviceFaultInfoEXT returned " + itos(vkres) + " when getting fault info.";
 	} else {
-		err_msg += "** Report from VK_EXT_device_fault **";
-		err_msg += "\nDescription: " + String(fault_info.description);
+		const bool partial = vkres == VK_INCOMPLETE || fault_counts.vendorInfoCount > vendor_capacity || fault_counts.addressInfoCount > address_capacity;
+		err_msg += partial ? "** Partial VK_EXT_device_fault report **" : "** Report from VK_EXT_device_fault **";
+		err_msg += "\nDescription: " + String::utf8(fault_info.description, VK_MAX_DESCRIPTION_SIZE);
 		err_msg += "\nVendor infos:";
-		for (uint32_t vd = 0; vd < fault_counts.vendorInfoCount; ++vd) {
+		for (uint32_t vd = 0; vd < MIN(fault_counts.vendorInfoCount, vendor_capacity); ++vd) {
 			const VkDeviceFaultVendorInfoEXT *vendor_info = &fault_info.pVendorInfos[vd];
 			err_msg += "\nInfo " + itos(vd);
-			err_msg += "\n   Description: " + String(vendor_info->description);
-			err_msg += "\n   Fault code : " + itos(vendor_info->vendorFaultCode);
-			err_msg += "\n   Fault data : " + itos(vendor_info->vendorFaultData);
+			err_msg += "\n   Description: " + String::utf8(vendor_info->description, VK_MAX_DESCRIPTION_SIZE);
+			err_msg += "\n   Fault code : " + uitos(vendor_info->vendorFaultCode);
+			err_msg += "\n   Fault data : " + uitos(vendor_info->vendorFaultData);
 		}
 
 		static constexpr const char *addressTypeNames[] = {
@@ -7155,17 +7213,20 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 			"INSTRUCTION_POINTER_FAULT",
 		};
 		err_msg += "\nAddresses info:";
-		for (uint32_t ad = 0; ad < fault_counts.addressInfoCount; ++ad) {
+		for (uint32_t ad = 0; ad < MIN(fault_counts.addressInfoCount, address_capacity); ++ad) {
 			const VkDeviceFaultAddressInfoEXT *addr_info = &fault_info.pAddressInfos[ad];
 			// From https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkDeviceFaultAddressInfoEXT.html
-			const VkDeviceAddress lower = (addr_info->reportedAddress & ~(addr_info->addressPrecision - 1));
-			const VkDeviceAddress upper = (addr_info->reportedAddress | (addr_info->addressPrecision - 1));
+			// lestoroer#fix
+			const uint32_t type = uint32_t(addr_info->addressType);
 			err_msg += "\nInfo " + itos(ad);
-			err_msg += "\n   Type            : " + String(addressTypeNames[addr_info->addressType]);
-			err_msg += "\n   Reported address: " + itos(addr_info->reportedAddress);
-			err_msg += "\n   Lower address   : " + itos(lower);
-			err_msg += "\n   Upper address   : " + itos(upper);
-			err_msg += "\n   Precision       : " + itos(addr_info->addressPrecision);
+			err_msg += "\n   Type            : " + (type < std::size(addressTypeNames) ? String(addressTypeNames[type]) : uitos(type));
+			err_msg += "\n   Reported address: 0x" + String::num_uint64(addr_info->reportedAddress, 16);
+			if (addr_info->addressPrecision != 0) {
+				const VkDeviceAddress mask = addr_info->addressPrecision - 1;
+				err_msg += "\n   Lower address   : 0x" + String::num_uint64(addr_info->reportedAddress & ~mask, 16);
+				err_msg += "\n   Upper address   : 0x" + String::num_uint64(addr_info->reportedAddress | mask, 16);
+			}
+			err_msg += "\n   Precision       : " + uitos(addr_info->addressPrecision);
 		}
 	}
 
@@ -7194,12 +7255,19 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 	uint8_t *breadcrumb_ptr = nullptr;
 	VkResult map_result = VK_SUCCESS;
 
-	vmaFlushAllocation(allocator, ((BufferInfo *)breadcrumb_buffer.id)->allocation.handle, 0, BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u);
-	vmaInvalidateAllocation(allocator, ((BufferInfo *)breadcrumb_buffer.id)->allocation.handle, 0, BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u);
-	{
+	// Only invalidate a mapped GPU-written range. Never flush stale CPU data over it. lestoroer#fix
+	if (breadcrumb_buffer.id != 0) {
+		VmaAllocation allocation = ((BufferInfo *)breadcrumb_buffer.id)->allocation.handle;
 		void *ptr = nullptr;
-		map_result = vmaMapMemory(allocator, ((BufferInfo *)breadcrumb_buffer.id)->allocation.handle, &ptr);
-		breadcrumb_ptr = reinterpret_cast<uint8_t *>(ptr);
+		map_result = vmaMapMemory(allocator, allocation, &ptr);
+		if (map_result == VK_SUCCESS) {
+			map_result = vmaInvalidateAllocation(allocator, allocation, 0, BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u);
+			if (map_result == VK_SUCCESS) {
+				breadcrumb_ptr = reinterpret_cast<uint8_t *>(ptr);
+			} else {
+				vmaUnmapMemory(allocator, allocation);
+			}
+		}
 	}
 
 	if (breadcrumb_ptr && map_result == VK_SUCCESS) {
@@ -7295,6 +7363,8 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 
 		vmaUnmapMemory(allocator, ((BufferInfo *)breadcrumb_buffer.id)->allocation.handle);
 		breadcrumb_ptr = nullptr;
+	} else if (breadcrumb_buffer.id == 0) { // lestoroer#fix
+		_err_print_error_asap("No Vulkan breadcrumb buffer was allocated.");
 	} else {
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Couldn't map breadcrumb buffer. VkResult = " + itos(map_result));
 	}
@@ -7584,13 +7654,15 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return framebuffer_depth_resolve;
 		case SUPPORTS_POINT_SIZE:
 			return true;
+		case SUPPORTS_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING: // lestoroer#gi
+			return sampled_image_array_non_uniform_indexing;
+		// lestoroer#ray-query
 		case SUPPORTS_RAY_QUERY:
-			return acceleration_structure_capabilities.acceleration_structure_support && ray_query_support;
+			return buffer_device_address_support && acceleration_structure_capabilities.acceleration_structure_support && ray_query_support;
 		case SUPPORTS_RAYTRACING_PIPELINE:
-			return acceleration_structure_capabilities.acceleration_structure_support && raytracing_capabilities.raytracing_pipeline_support;
-		// Fork(Lestoroer)
+			return buffer_device_address_support && acceleration_structure_capabilities.acceleration_structure_support && raytracing_capabilities.raytracing_pipeline_support;
 		case SUPPORTS_RAY_TRACING_POSITION_FETCH:
-			return acceleration_structure_capabilities.acceleration_structure_support && ray_query_support && ray_tracing_position_fetch_support;
+			return has_feature(SUPPORTS_RAY_QUERY) && ray_tracing_position_fetch_support;
 		case SUPPORTS_HDR_OUTPUT:
 #if defined(WINDOWS_ENABLED)
 			// When using a Vulkan swapchain on Windows, some configurations
