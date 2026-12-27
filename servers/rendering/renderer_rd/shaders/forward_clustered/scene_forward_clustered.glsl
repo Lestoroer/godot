@@ -2555,15 +2555,30 @@ void fragment_shader(in SceneData scene_data) {
 						}
 						if (in_window) {
 							// Дальняя плоскость лежит сразу под кастерами, а получатели могут быть ниже: без подъёма такая точка проиграла бы сравнение с очищенной глубиной и попала в тень.
-							pssm_coord.z = max(pssm_coord.z, 0.00003);
+							pssm_coord.z = max(pssm_coord.z, SUN_MIN_RECEIVER_DEPTH); // lestoroer#sun
 							// lestoroer#sun
 							vec2 pixel_size = scene_data.directional_shadow_pixel_size;
 							float radius = directional_lights.data[i].soft_shadow_scale;
 							const float single_sample_radius = 0.15;
 							float depth_spread = 0.0;
+							vec2 receiver_gradient = vec2(0.0);
 							if (sc_directional_soft_shadow_samples() > 0u && radius >= single_sample_radius) {
 								float z_range = directional_lights.data[i].shadow_z_range[sun_window];
 								radius *= sun_contact_scale(pssm_coord.xyz, pixel_size, z_range);
+								// Slope correction at a clamped depth can leak light through thin casters. lestoroer#sun
+								if (pssm_coord.z > SUN_MIN_RECEIVER_DEPTH) {
+									// lestoroer#sun: Orthographic windows share XY axes and texel scale. Only the depth range varies.
+									vec2 uv_scale = directional_lights.data[i].uv_scale1;
+									vec2 normal_uv = (mat3(directional_lights.data[i].shadow_matrix1) * geo_normal).xy;
+									float facing = dot(geo_normal, light_dir);
+									// lestoroer#sun: Limit the footprint on the plane to four radii. At grazing
+									// incidence shrink the UV offsets with the depth slope to keep contacts attached.
+									const float max_stretch = 4.0;
+									float stretch = 1.0 / max(abs(facing), 1.0 / max_stretch);
+									receiver_gradient = -normal_uv * (pixel_size * radius) * sign(facing) * stretch / (uv_scale * uv_scale * z_range);
+									radius *= min(1.0, max_stretch * abs(facing));
+								}
+
 								// Keep every comparison on the biased side of the receiver and inside the far plane.
 								float bias = directional_lights.data[i].shadow_bias[sun_window];
 								depth_spread = 1.6 * min(min(0.001, bias) / z_range, pssm_coord.z);
@@ -2573,7 +2588,7 @@ void fragment_shader(in SceneData scene_data) {
 							if (sc_directional_soft_shadow_samples() > 0u && radius < single_sample_radius) {
 								shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(pssm_coord.xy, pssm_coord.z, 1.0));
 							} else {
-								shadow = sample_directional_pcf_shadow(directional_shadow_atlas, pixel_size * radius, pssm_coord, scene_data.taa_frame_count, depth_spread);
+								shadow = sample_directional_pcf_shadow(directional_shadow_atlas, pixel_size * radius, pssm_coord, scene_data.taa_frame_count, depth_spread, receiver_gradient);
 							}
 						}
 					} else if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) { //version with soft shadows, more expensive
