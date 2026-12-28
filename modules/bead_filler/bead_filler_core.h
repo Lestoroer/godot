@@ -1,6 +1,7 @@
 // lestoroer#bead-filler
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -13,6 +14,8 @@ struct BeadFillerShape {
 	double outer_half_x = 0.19;
 	double outer_half_z = 0.141;
 	double outer_height = 0.274;
+	// Внутреннее дно коробки; куча, до которой оно не достаёт, стоит на собственной опоре.
+	double floor_y = -1e6;
 };
 
 // Раскрытая створка: шарик, вылетевший из коробки, отскакивает от неё.
@@ -56,6 +59,41 @@ struct BeadFillerEjection {
 	double focus_z = 0.0;
 };
 
+// Место вещи поверх шариков в плане коробки: прямоугольник, повёрнутый вокруг вертикали.
+struct BeadFillerFootprint {
+	double center_x = 0.0;
+	double center_z = 0.0;
+	double half_u = 0.0;
+	double half_v = 0.0;
+	double yaw = 0.0;
+};
+
+// Вещь поверх шариков: жёсткая пластина. Её высоту и наклон держат шарики, в плане она стоит на месте.
+struct BeadFillerPlate {
+	bool present = false;
+	float center_x = 0.0f, center_z = 0.0f;
+	float half_u = 0.0f, half_v = 0.0f;
+	float cos_yaw = 1.0f, sin_yaw = 0.0f;
+	// Нижняя грань: pose[0] + pose[1] * u + pose[2] * v в осях кучи.
+	float pose[3] = { 0.0f, 0.0f, 0.0f };
+	float prev_pose[3] = { 0.0f, 0.0f, 0.0f };
+	float velocity[3] = { 0.0f, 0.0f, 0.0f };
+	float inv_mass[3] = { 0.0f, 0.0f, 0.0f };
+
+	float height_at(const float p_pose[3], float p_u, float p_v) const { return p_pose[0] + p_pose[1] * p_u + p_pose[2] * p_v; }
+	// Расстояние по вертикали до наклонной грани на единицу расстояния по нормали.
+	float vertical_stretch() const { return std::sqrt(1.0f + pose[1] * pose[1] + pose[2] * pose[2]); }
+	// Самое большое смещение угла между двумя положениями.
+	float corner_travel(const float p_from[3], const float p_to[3]) const;
+};
+
+// Ближайшая к шарику точка пластины и вынос шарика за её край, всё в плане.
+struct BeadFillerPlateContact {
+	float u, v;
+	float out_u, out_v;
+	float out_squared;
+};
+
 struct BeadFillerWorldBead {
 	bool active = false;
 	double x = 0, y = -10, z = 0;
@@ -63,6 +101,8 @@ struct BeadFillerWorldBead {
 	double radius = 0.009;
 	double color[3] = { 1, 0.8, 0.9 };
 	double age = 0;
+	// Шарик ещё поднимается из полости: наружные стенки его не касаются, внутренние не выпускают.
+	bool leaving_cavity = false;
 	double rest_time = 0;
 	double max_life = 4.0;
 	double fade_start_age = 3.5;
@@ -103,12 +143,32 @@ public:
 
 	void set_flaps(const std::vector<BeadFillerFlap> &p_flaps) { flaps = p_flaps; }
 
+	// Насколько поверхность кучи ниже поверхности полной коробки. Куча опускается целиком, пока её основание
+	// не встанет на дно коробки; ниже уровень держит число шариков, и все они живые. Число меняет следующий step_pile.
+	void set_fill_depth(double p_depth);
+	// Кладёт вещь на шарики; спящую кучу она не будит.
+	void set_plate(const BeadFillerFootprint &p_footprint);
+	void clear_plate() { plate.present = false; }
+	const BeadFillerPlate &get_plate() const { return plate; }
+	// Рассчитывает кучу до покоя сразу: коробку, которую не видно.
+	void settle();
+	// Сдвиг осей расчёта кучи относительно коробки по высоте.
+	double get_pile_offset() const { return pile_offset; }
+	// Куча, вернувшаяся со дна на опору, в расчёте стоит на ней сразу. Рисуется она ниже и выезжает плавно.
+	float get_rise_left() const { return rise_left; }
+	float get_drawn_height(int p_index) const;
+	bool is_on_carton_floor() const { return on_carton_floor; }
+	// Верх шариков над основанием коробки, средний по площади.
+	double get_surface_height() const;
+
 	// Толчок кучи: постановка на опору или клик.
 	void trigger_impulse(double p_vertical_strength, double p_carry_x, double p_carry_z, double p_focus_x, double p_focus_z, double p_radial_burst);
 	// Выбрасывает верхние шарики через край; их места занимают новые в глубине кучи.
 	int eject(const BeadFillerEjection &p_ejection, const BeadFillerFrame &p_frame);
 	void step(double p_delta, const BeadFillerMotion &p_motion, const BeadFillerFrame &p_frame, BeadFillerSurroundings &p_surroundings);
 	void step_pile(double p_delta, const BeadFillerMotion &p_motion);
+	// Последний шаг поменял шарики номерами: сглаживать их положение между шагами нельзя.
+	bool are_beads_renumbered() const { return beads_renumbered; }
 	void step_world_beads(double p_delta, const BeadFillerFrame &p_frame, BeadFillerSurroundings &p_surroundings);
 
 	bool is_awake() const { return awake; }
@@ -163,6 +223,20 @@ private:
 	int dynamic_count = 0;
 	int static_count = 0;
 	int total_count = 0;
+	// Шарики [0, simulated_count) участвуют в расчёте: на дне коробки — и бывшее неподвижное основание.
+	int simulated_count = 0;
+
+	double fill_depth = 0.0;
+	float pile_offset = 0.0f;
+	bool on_carton_floor = false;
+	bool fill_changed = false;
+	bool beads_renumbered = false;
+	float rise_left = 0.0f;
+	// Высота, от которой отсчитывается подвижность верхних слоёв: у неполной кучи она следует за поверхностью.
+	float activity_floor_y = 0.0f;
+	// Радиус шарика в куче и место основания под полной кучей.
+	std::vector<float> full_rad;
+	std::vector<float> base_x, base_y, base_z, base_rad;
 
 	// Трёхмерная сетка с одноячеечной каймой со всех сторон: соседи берутся по смещению без проверок границ.
 	float grid_min_x = 0.0f, grid_min_y = 0.0f, grid_min_z = 0.0f;
@@ -193,6 +267,8 @@ private:
 	std::vector<float> static_wall_ao;
 	std::vector<uint8_t> in_visible_list;
 
+	BeadFillerPlate plate;
+	float still_plate[3] = { 0.0f, 0.0f, 0.0f };
 	std::vector<BeadFillerFlap> flaps;
 	int world_bead_cursor = 0;
 
@@ -201,6 +277,7 @@ private:
 	double calm_seconds = 0.0;
 	std::vector<float> still_x, still_y, still_z;
 	double still_seconds = 0.0;
+	int relax_steps = 0;
 	bool has_growing_beads = false;
 
 	uint32_t random_state = 0;
@@ -211,12 +288,38 @@ private:
 	float backing_bed_height_f(float p_x, float p_z) const;
 	float dynamic_support_y_f(float p_x, float p_z) const;
 	void initialize_bed();
+	double pile_offset_on_floor() const { return shape.floor_y - (double)backing_floor_y; }
+	int beads_for_fill() const;
+	void place_pile();
+	void apply_fill();
+	void put_base_on_floor();
+	void raise_base_from_floor();
+	void swap_beads(int p_a, int p_b);
+	void remove_buried_beads(int p_count);
+	void add_beads(int p_count);
+	float free_radius(const std::vector<int32_t> &p_near, float p_x, float p_y, float p_z, int p_ignore, float p_enough) const;
+	void near_floor_beads(std::vector<int32_t> &r_near) const;
+	void place_on_floor(int p_index, std::vector<int32_t> &r_near);
+	void update_pile_surface();
+	void step_radii(float p_step);
+	BeadFillerPlateContact plate_contact(float p_x, float p_z) const;
+	float push_plate(float p_depth, float p_u, float p_v, float p_normal_y, float p_bead_weight);
+	void keep_in_cavity(HotPosRad &r_bead) const;
+	void predict_plate(float p_dt, float p_acceleration);
+	void press_plate(HotPosRad *p_beads, HotAux *p_aux, int p_count, bool p_warmup, bool p_hold_plate);
+	void keep_plate_above_floor();
+	void seat_plate();
+	void lift_buried_plate();
+	void lift_plate_off_beads();
 	void wake_all();
 	void sleep_all();
+	void fall_asleep();
+	void separate_beads();
 	bool is_pile_still() const;
 	SubstepResult substep_range(int p_start, int p_end, float p_dt, const float p_gravity[3], const float p_inertial[3], const float p_angular[3], float p_agitation, bool p_warmup, bool p_backing_floor);
 	static inline void resolve_pair_hot(HotPosRad &r_pa, HotPosRad &r_pb, HotAux &r_aa, HotAux &r_ab, uint8_t &r_awake_a, uint8_t &r_awake_b, float p_kinetic_friction, bool p_static_friction, bool p_warmup, bool p_record_contacts);
 	void update_ambient_occlusion_and_visibility(float p_alpha, bool p_compact_visible);
 	BeadFillerWorldBead &allocate_world_bead();
+	void climb_out_of_cavity(BeadFillerWorldBead &r_bead, const BeadFillerFrame &p_frame, double p_inv_world_scale);
 	void collide_world_bead_with_box(BeadFillerWorldBead &r_bead, const BeadFillerFrame &p_frame, double p_inv_world_scale);
 };

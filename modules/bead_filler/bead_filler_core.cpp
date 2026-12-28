@@ -6,6 +6,7 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 
@@ -20,6 +21,35 @@ const float INV_CELL_SIZE = 1.0f / CELL_SIZE;
 const double BACKING_BELOW_RIM = 0.0934;
 const double SUPPORT_ABOVE_BACKING = 0.0135;
 const double CEILING_ABOVE_RIM = 0.0021;
+// Осевшая поверхность кучи над опорой подвижных слоёв; на столько же от неё отсчитываются отклик и потолок.
+const float SETTLED_LAYERS_HEIGHT = 0.0644f;
+const float CEILING_ABOVE_SURFACE = 0.0176f;
+// Доля всех шариков на дне коробки: у почти пустой и прирост до глубины полной кучи. Последней вещи достаётся
+// слой, который ещё закрывает картон.
+const double FLOOR_SHARE_EMPTY = 0.059;
+const double FLOOR_SHARE_GAIN = 0.817;
+// На дне разлетается вся куча, а не верхние слои: полный разлёт с каждым кликом сгребал бы её к стенкам.
+const float BURST_ON_FLOOR = 0.3f;
+// Шарики появляются и уходят, меняя радиус: метры в секунду и доля радиуса у нового.
+const float RADIUS_SPEED = 0.036f;
+const float NEWBORN_RADIUS = 0.32f;
+const float PILE_RISE_SPEED = 0.06f;
+const int SETTLE_STEPS = 600;
+// Перед сном вес уже не сжимает кучу: шарики расходятся до касания и застывают.
+const int RELAX_STEPS = 30;
+const float RELAXED_TRAVEL = 0.00004f;
+// Полёт вылетевших шариков.
+const double WORLD_GRAVITY = 8.65;
+const double AIR_DRAG = 1.12;
+// Пластина в массах шарика; дальше наклона вещь соскользнула бы. Шарик, попавший на неё, скатывается за край.
+const float PLATE_MASS = 3.0f;
+const float PLATE_MAX_SLOPE = 0.35f;
+const float PLATE_DAMPING = 15.0f;
+// Шарики поправляют положение пластины рывками; больше этой скорости угла она от них не набирает.
+const float PLATE_MAX_SPEED = 0.35f;
+// Один шарик сдвигает пластину за проход не дальше этого, остальное отступает сам: выдавленный у края шарик её не подбрасывает.
+const float PLATE_MAX_SHIFT = 0.0008f;
+const float PLATE_SHED_STEP = 0.002f;
 // Шаг укладки шариков и ячейки поля высот.
 const double COLUMN_SPACING = 0.3736 / 20.0;
 const double STATIC_ROW_SPACING = 0.2756 / 17.0;
@@ -96,8 +126,9 @@ struct BedTemplateKey {
 	int32_t hx;
 	int32_t hz;
 	int32_t rim;
+	int32_t floor;
 	bool operator==(const BedTemplateKey &p_other) const {
-		return hx == p_other.hx && hz == p_other.hz && rim == p_other.rim;
+		return hx == p_other.hx && hz == p_other.hz && rim == p_other.rim && floor == p_other.floor;
 	}
 };
 
@@ -106,12 +137,16 @@ struct BedTemplateHash {
 		uint64_t h = (uint64_t)(uint32_t)p_key.hx * 0x9e3779b185ebca87ull;
 		h ^= (uint64_t)(uint32_t)p_key.hz * 0xc2b2ae3d27d4eb4full;
 		h ^= (uint64_t)(uint32_t)p_key.rim * 0x165667b19e3779f9ull;
+		h ^= (uint64_t)(uint32_t)p_key.floor * 0x27d4eb2f165667c5ull;
 		return (size_t)(h ^ (h >> 33));
 	}
 };
 
 struct SettledBedTemplate {
-	std::vector<float> px, py, pz, rad, target_rad, ao;
+	std::vector<float> px, py, pz, rad, target_rad, full_rad, ao;
+	std::vector<float> base_x, base_y, base_z, base_rad;
+	bool on_carton_floor = false;
+	float activity_floor_y = 0.0f;
 	std::vector<float> inv_mass, mu_scale, exposed;
 	std::vector<int32_t> static_cell_index;
 	std::vector<float> static_wall_ao;
@@ -127,6 +162,7 @@ BedTemplateKey make_template_key(const BeadFillerShape &p_shape) {
 		(int32_t)std::lround(p_shape.inner_half_x * 10000.0),
 		(int32_t)std::lround(p_shape.inner_half_z * 10000.0),
 		(int32_t)std::lround(p_shape.rim_y * 10000.0),
+		(int32_t)std::lround(std::max(p_shape.floor_y, -100.0) * 10000.0),
 	};
 }
 
@@ -151,6 +187,8 @@ BeadFillerCore::BeadFillerCore(const BeadFillerShape &p_shape, uint32_t p_seed) 
 	dynamic_count = (int)std::lround(DYNAMIC_LAYERS * columns * dynamic_rows);
 	static_count = columns * static_rows;
 	total_count = dynamic_count + static_count;
+	simulated_count = dynamic_count;
+	activity_floor_y = sim_floor_y;
 
 	grid_min_x = -inner_half_x - 0.004f;
 	grid_min_y = backing_floor_y - 0.012f;
@@ -173,10 +211,9 @@ BeadFillerCore::BeadFillerCore(const BeadFillerShape &p_shape, uint32_t p_seed) 
 				 &prev_x, &prev_y, &prev_z, &inv_mass, &mu_scale, &exposed, &rest }) {
 		buffer->assign(total_count, 0.0f);
 	}
-	target_rad.assign(dynamic_count, 0.0f);
-	still_x.assign(dynamic_count, 0.0f);
-	still_y.assign(dynamic_count, 0.0f);
-	still_z.assign(dynamic_count, 0.0f);
+	for (std::vector<float> *buffer : { &target_rad, &full_rad, &still_x, &still_y, &still_z }) {
+		buffer->assign(total_count, 0.0f);
+	}
 	upper_count.assign(total_count, 0);
 	grounded.assign(total_count, 0);
 
@@ -191,7 +228,7 @@ BeadFillerCore::BeadFillerCore(const BeadFillerShape &p_shape, uint32_t p_seed) 
 
 	dynamic_cover_field.assign(height_field_nx * height_field_nz, 0.0f);
 	min_cover_field.assign(height_field_nx * height_field_nz, 0.0f);
-	dynamic_cell_index.assign(dynamic_count, 0);
+	dynamic_cell_index.assign(total_count, 0);
 	static_cell_index.assign(static_count, 0);
 	static_wall_ao.assign(static_count, 0.0f);
 	in_visible_list.assign(total_count, 0);
@@ -284,6 +321,9 @@ double BeadFillerCore::backing_bed_height(double p_x, double p_z) const {
 }
 
 float BeadFillerCore::dynamic_support_y_f(float p_x, float p_z) const {
+	if (on_carton_floor) {
+		return backing_floor_y;
+	}
 	return backing_bed_height_f(p_x, p_z) + (sim_floor_y - backing_floor_y);
 }
 
@@ -293,7 +333,9 @@ void BeadFillerCore::initialize_bed() {
 	{
 		std::lock_guard<std::mutex> lock(g_template_mutex);
 		auto found = g_bed_templates.find(key);
-		if (found != g_bed_templates.end() && (int)found->second.px.size() == total_count) {
+		if (found != g_bed_templates.end() && (int)found->second.px.size() == total_count &&
+				found->second.dynamic_cover_field.size() == dynamic_cover_field.size() &&
+				found->second.on_carton_floor == (pile_offset_on_floor() >= 0.0)) {
 			const SettledBedTemplate &tpl = found->second;
 			px = tpl.px;
 			py = tpl.py;
@@ -303,6 +345,15 @@ void BeadFillerCore::initialize_bed() {
 			prev_z = pz;
 			rad = tpl.rad;
 			target_rad = tpl.target_rad;
+			full_rad = tpl.full_rad;
+			base_x = tpl.base_x;
+			base_y = tpl.base_y;
+			base_z = tpl.base_z;
+			base_rad = tpl.base_rad;
+			on_carton_floor = tpl.on_carton_floor;
+			activity_floor_y = tpl.activity_floor_y;
+			simulated_count = on_carton_floor ? total_count : dynamic_count;
+			pile_offset = (float)std::max(0.0, pile_offset_on_floor());
 			ao = tpl.ao;
 			inv_mass = tpl.inv_mass;
 			mu_scale = tpl.mu_scale;
@@ -315,7 +366,7 @@ void BeadFillerCore::initialize_bed() {
 			for (int32_t idx : visible_indices) {
 				in_visible_list[idx] = 1;
 			}
-			std::fill(rest.begin(), rest.begin() + dynamic_count, 1.0f);
+			std::fill(rest.begin(), rest.begin() + simulated_count, 1.0f);
 			for (int i = 0; i < total_count; i++) {
 				pick_pastel_color(i);
 			}
@@ -378,6 +429,10 @@ void BeadFillerCore::initialize_bed() {
 		ao[index] = 0.82f * static_wall_ao[s];
 		vx[index] = vy[index] = vz[index] = 0.0f;
 	}
+	base_x.assign(px.begin() + dynamic_count, px.end());
+	base_y.assign(py.begin() + dynamic_count, py.end());
+	base_z.assign(pz.begin() + dynamic_count, pz.end());
+	base_rad.assign(rad.begin() + dynamic_count, rad.end());
 
 	const int dynamic_rows = std::max(2, (int)std::lround(inner_depth / DYNAMIC_ROW_SPACING));
 	const int per_layer = columns * dynamic_rows;
@@ -424,7 +479,15 @@ void BeadFillerCore::initialize_bed() {
 		vx[i] = vy[i] = vz[i] = 0.0f;
 		rest[i] = 1.0f;
 	}
+	full_rad = rad;
 	update_ambient_occlusion_and_visibility(1.0f, true);
+	place_pile();
+	settle();
+	// Высыпанные на дно шарики лежат рыхло: встряска уплотняет их до вида после первого же клика.
+	for (int shake = 0; shake < 2 && on_carton_floor; shake++) {
+		trigger_impulse(0.76, 0.0, 0.0, 0.0, 0.0, 0.32);
+		settle();
+	}
 	awake = false;
 	calm_seconds = 0.0;
 	still_seconds = 0.0;
@@ -442,6 +505,13 @@ void BeadFillerCore::initialize_bed() {
 			tpl.pz = pz;
 			tpl.rad = rad;
 			tpl.target_rad = target_rad;
+			tpl.full_rad = full_rad;
+			tpl.base_x = base_x;
+			tpl.base_y = base_y;
+			tpl.base_z = base_z;
+			tpl.base_rad = base_rad;
+			tpl.on_carton_floor = on_carton_floor;
+			tpl.activity_floor_y = activity_floor_y;
 			tpl.ao = ao;
 			tpl.inv_mass = inv_mass;
 			tpl.mu_scale = mu_scale;
@@ -455,27 +525,594 @@ void BeadFillerCore::initialize_bed() {
 	}
 }
 
+void BeadFillerCore::set_fill_depth(double p_depth) {
+	const double depth = std::max(0.0, p_depth);
+	if (depth == fill_depth) {
+		return;
+	}
+	fill_depth = depth;
+	place_pile();
+}
+
+void BeadFillerCore::place_pile() {
+	const double on_floor = pile_offset_on_floor();
+	pile_offset = (float)std::max(-fill_depth, on_floor);
+	const bool reaches_floor = -fill_depth <= on_floor;
+	if (reaches_floor || on_carton_floor) {
+		fill_changed = true;
+		wake_all();
+	}
+}
+
+double BeadFillerCore::get_surface_height() const {
+	return (double)(pile_offset - rise_left + activity_floor_y + SETTLED_LAYERS_HEIGHT);
+}
+
+int BeadFillerCore::beads_for_fill() const {
+	const double height = shape.rim_y - fill_depth - shape.floor_y;
+	if (height <= 0.0) {
+		return 0;
+	}
+	const double share = FLOOR_SHARE_EMPTY + FLOOR_SHARE_GAIN * clampd_fast(height / BACKING_BELOW_RIM, 0.0, 1.0);
+	return (int)std::lround(share * total_count);
+}
+
+void BeadFillerCore::apply_fill() {
+	if (!fill_changed) {
+		return;
+	}
+	fill_changed = false;
+	const bool reaches_floor = -fill_depth <= pile_offset_on_floor();
+	if (!reaches_floor) {
+		if (on_carton_floor) {
+			raise_base_from_floor();
+		}
+		return;
+	}
+	if (!on_carton_floor) {
+		put_base_on_floor();
+	}
+	int kept = 0;
+	for (int i = 0; i < total_count; i++) {
+		kept += target_rad[i] > 0.0f;
+	}
+	const int wanted = beads_for_fill();
+	if (kept > wanted) {
+		remove_buried_beads(kept - wanted);
+	} else if (kept < wanted) {
+		add_beads(wanted - kept);
+	}
+}
+
+// Пока куча выезжает на опору, ниже дна шарики не рисуются.
+float BeadFillerCore::get_drawn_height(int p_index) const {
+	return rise_left > 0.0f ? std::max(py[p_index] - rise_left, backing_floor_y + rad[p_index]) : py[p_index];
+}
+
+// Основание встало на дно коробки и оживает: шарик начинает с того размера, который не задевает соседей.
+void BeadFillerCore::put_base_on_floor() {
+	if (rise_left > 0.0f) {
+		for (int i = 0; i < total_count; i++) {
+			py[i] = prev_y[i] = get_drawn_height(i);
+		}
+		plate.pose[0] -= rise_left;
+		rise_left = 0.0f;
+	}
+	std::vector<int32_t> near_floor;
+	near_floor_beads(near_floor);
+	on_carton_floor = true;
+	simulated_count = total_count;
+	for (int i = dynamic_count; i < total_count; i++) {
+		const float room = free_radius(near_floor, px[i], py[i], pz[i], i, full_rad[i] * NEWBORN_RADIUS);
+		target_rad[i] = full_rad[i];
+		rad[i] = clampf_fast(room, full_rad[i] * NEWBORN_RADIUS, full_rad[i]);
+		rest[i] = 0.0f;
+		exposed[i] = 0.0f;
+	}
+	has_growing_beads = true;
+	update_pile_surface();
+	if (plate.present) {
+		keep_plate_above_floor();
+		lift_buried_plate();
+	}
+}
+
+// Уровень снова выше основания: на его место встают самые нижние шарики, остальные ложатся на прежнюю опору.
+void BeadFillerCore::raise_base_from_floor() {
+	std::vector<int32_t> order(total_count);
+	for (int i = 0; i < total_count; i++) {
+		order[i] = i;
+	}
+	std::nth_element(order.begin(), order.begin() + static_count, order.end(), [this](int32_t p_a, int32_t p_b) {
+		const float a = rad[p_a] > 0.0f ? py[p_a] : -1e6f;
+		const float b = rad[p_b] > 0.0f ? py[p_b] : -1e6f;
+		return a < b;
+	});
+	std::vector<uint8_t> is_lowest(total_count, 0);
+	for (int k = 0; k < static_count; k++) {
+		is_lowest[order[k]] = 1;
+	}
+	std::vector<int32_t> moved_to(order.size());
+	for (int i = 0; i < total_count; i++) {
+		moved_to[i] = i;
+	}
+	int free_slot = dynamic_count;
+	for (int i = 0; i < dynamic_count; i++) {
+		if (!is_lowest[i]) {
+			continue;
+		}
+		while (is_lowest[free_slot]) {
+			free_slot++;
+		}
+		moved_to[i] = free_slot;
+		moved_to[free_slot] = i;
+		swap_beads(i, free_slot++);
+	}
+	for (int32_t &index : visible_indices) {
+		index = moved_to[index];
+	}
+	beads_renumbered = true;
+	on_carton_floor = false;
+	simulated_count = dynamic_count;
+	activity_floor_y = sim_floor_y;
+	for (int s = 0; s < static_count; s++) {
+		const int i = dynamic_count + s;
+		px[i] = prev_x[i] = base_x[s];
+		py[i] = prev_y[i] = base_y[s];
+		pz[i] = prev_z[i] = base_z[s];
+		rad[i] = full_rad[i] = target_rad[i] = base_rad[s];
+		vx[i] = vy[i] = vz[i] = 0.0f;
+	}
+	for (int i = 0; i < dynamic_count; i++) {
+		if (rad[i] > 0.0f) {
+			rise_left = std::max(rise_left, dynamic_support_y_f(px[i], pz[i]) + rad[i] - py[i]);
+		}
+	}
+	for (int i = 0; i < dynamic_count; i++) {
+		py[i] += rise_left;
+		prev_y[i] = py[i];
+	}
+	plate.pose[0] += rise_left;
+	std::vector<int32_t> near_floor;
+	near_floor_beads(near_floor);
+	for (int i = 0; i < dynamic_count; i++) {
+		if (rad[i] <= 0.0f) {
+			place_on_floor(i, near_floor);
+		}
+		target_rad[i] = full_rad[i];
+		has_growing_beads |= rad[i] < target_rad[i];
+	}
+	lift_buried_plate();
+}
+
+void BeadFillerCore::swap_beads(int p_a, int p_b) {
+	for (std::vector<float> *buffer : { &px, &py, &pz, &rad, &ao, &color_r, &color_g, &color_b, &vx, &vy, &vz,
+				 &prev_x, &prev_y, &prev_z, &inv_mass, &mu_scale, &exposed, &rest, &target_rad, &full_rad }) {
+		std::swap((*buffer)[p_a], (*buffer)[p_b]);
+	}
+	std::swap(upper_count[p_a], upper_count[p_b]);
+	std::swap(grounded[p_a], grounded[p_b]);
+	std::swap(in_visible_list[p_a], in_visible_list[p_b]);
+}
+
+// Уходят самые засыпанные шарики: поверхность оседает, а не редеет.
+void BeadFillerCore::remove_buried_beads(int p_count) {
+	std::vector<std::pair<float, int32_t>> order;
+	order.reserve(total_count);
+	for (int i = 0; i < total_count; i++) {
+		if (target_rad[i] <= 0.0f) {
+			continue;
+		}
+		const float top_y = py[i] + rad[i];
+		const float cover = dynamic_cover_field[height_field_index(px[i], pz[i])] - top_y;
+		order.push_back({ cover + (float)random() * RADIUS_MAX, i });
+	}
+	const int count = std::min(p_count, (int)order.size());
+	std::nth_element(order.begin(), order.begin() + count, order.end(), [](const auto &p_a, const auto &p_b) { return p_a.first > p_b.first; });
+	for (int k = 0; k < count; k++) {
+		target_rad[order[k].second] = 0.0f;
+	}
+	has_growing_beads = true;
+}
+
+void BeadFillerCore::add_beads(int p_count) {
+	int left = p_count;
+	// Уходящие шарики возвращаются первыми: они ещё лежат на своих местах.
+	for (int i = 0; i < total_count && left > 0; i++) {
+		if (target_rad[i] <= 0.0f && rad[i] > 0.0f) {
+			target_rad[i] = full_rad[i];
+			left--;
+		}
+	}
+	std::vector<int32_t> near_floor;
+	near_floor_beads(near_floor);
+	for (int i = 0; i < total_count && left > 0; i++) {
+		if (target_rad[i] <= 0.0f) {
+			place_on_floor(i, near_floor);
+			left--;
+		}
+	}
+	has_growing_beads = true;
+	lift_buried_plate();
+}
+
+void BeadFillerCore::near_floor_beads(std::vector<int32_t> &r_near) const {
+	r_near.clear();
+	for (int i = 0; i < simulated_count; i++) {
+		if (rad[i] > 0.0f && py[i] < backing_floor_y + 4.0f * RADIUS_MAX) {
+			r_near.push_back(i);
+		}
+	}
+}
+
+float BeadFillerCore::free_radius(const std::vector<int32_t> &p_near, float p_x, float p_y, float p_z, int p_ignore, float p_enough) const {
+	float room = RADIUS_MAX;
+	for (int32_t j : p_near) {
+		if (room <= p_enough) {
+			return room;
+		}
+		if (j == p_ignore) {
+			continue;
+		}
+		const float dx = px[j] - p_x;
+		const float dy = py[j] - p_y;
+		const float dz = pz[j] - p_z;
+		const float reach = room + rad[j];
+		const float distance_squared = dx * dx + dy * dy + dz * dz;
+		if (reach > 0.0f && distance_squared < reach * reach) {
+			room = std::sqrt(distance_squared) - rad[j];
+		}
+	}
+	return room;
+}
+
+// Новый шарик появляется маленьким в самом свободном месте у дна и дорастает.
+void BeadFillerCore::place_on_floor(int p_index, std::vector<int32_t> &r_near) {
+	const int CANDIDATES = 12;
+	const float newborn = full_rad[p_index] * NEWBORN_RADIUS;
+	float best_room = -1e6f;
+	for (int k = 0; k < CANDIDATES; k++) {
+		const float x = ((float)random() * 2.0f - 1.0f) * (inner_half_x - full_rad[p_index]);
+		const float z = ((float)random() * 2.0f - 1.0f) * (inner_half_z - full_rad[p_index]);
+		const float y = dynamic_support_y_f(x, z) + newborn;
+		const float room = free_radius(r_near, x, y, z, p_index, best_room);
+		if (room > best_room) {
+			best_room = room;
+			px[p_index] = prev_x[p_index] = x;
+			py[p_index] = prev_y[p_index] = y;
+			pz[p_index] = prev_z[p_index] = z;
+		}
+	}
+	rad[p_index] = newborn;
+	target_rad[p_index] = full_rad[p_index];
+	vx[p_index] = vy[p_index] = vz[p_index] = 0.0f;
+	ao[p_index] = 0.72f;
+	exposed[p_index] = 0.0f;
+	rest[p_index] = 0.0f;
+	pick_pastel_color(p_index);
+	pile_color_dirty = true;
+	r_near.push_back(p_index);
+}
+
+void BeadFillerCore::update_pile_surface() {
+	float sum = 0.0f;
+	int covered = 0;
+	for (float top_y : dynamic_cover_field) {
+		if (top_y > backing_floor_y) {
+			sum += top_y;
+			covered++;
+		}
+	}
+	const float surface_y = covered > 0 ? sum / (float)covered : backing_floor_y;
+	activity_floor_y = surface_y - SETTLED_LAYERS_HEIGHT;
+}
+
+void BeadFillerCore::step_radii(float p_step) {
+	bool still_changing = false;
+	for (int i = 0; i < simulated_count; i++) {
+		if (rad[i] < target_rad[i]) {
+			const float next_r = rad[i] + p_step;
+			if (next_r < target_rad[i]) {
+				rad[i] = next_r;
+				still_changing = true;
+			} else {
+				rad[i] = target_rad[i];
+			}
+		} else if (rad[i] > target_rad[i]) {
+			rad[i] = std::max(target_rad[i], rad[i] - p_step);
+			still_changing |= rad[i] > target_rad[i];
+		}
+	}
+	has_growing_beads = still_changing;
+}
+
+float BeadFillerPlate::corner_travel(const float p_from[3], const float p_to[3]) const {
+	return std::fabs(p_to[0] - p_from[0]) + std::fabs(p_to[1] - p_from[1]) * half_u + std::fabs(p_to[2] - p_from[2]) * half_v;
+}
+
+void BeadFillerCore::set_plate(const BeadFillerFootprint &p_footprint) {
+	plate = BeadFillerPlate();
+	plate.present = true;
+	plate.center_x = (float)p_footprint.center_x;
+	plate.center_z = (float)p_footprint.center_z;
+	plate.half_u = std::max((float)p_footprint.half_u, RADIUS_MIN);
+	plate.half_v = std::max((float)p_footprint.half_v, RADIUS_MIN);
+	plate.cos_yaw = (float)std::cos(p_footprint.yaw);
+	plate.sin_yaw = (float)std::sin(p_footprint.yaw);
+	plate.inv_mass[0] = 1.0f / PLATE_MASS;
+	plate.inv_mass[1] = 3.0f / (PLATE_MASS * plate.half_u * plate.half_u);
+	plate.inv_mass[2] = 3.0f / (PLATE_MASS * plate.half_v * plate.half_v);
+	seat_plate();
+}
+
+BeadFillerPlateContact BeadFillerCore::plate_contact(float p_x, float p_z) const {
+	const float dx = p_x - plate.center_x;
+	const float dz = p_z - plate.center_z;
+	const float u = dx * plate.cos_yaw - dz * plate.sin_yaw;
+	const float v = dx * plate.sin_yaw + dz * plate.cos_yaw;
+	BeadFillerPlateContact contact;
+	contact.u = clampf_fast(u, -plate.half_u, plate.half_u);
+	contact.v = clampf_fast(v, -plate.half_v, plate.half_v);
+	contact.out_u = u - contact.u;
+	contact.out_v = v - contact.v;
+	contact.out_squared = contact.out_u * contact.out_u + contact.out_v * contact.out_v;
+	return contact;
+}
+
+// Сдвигает пластину и возвращает остаток сдвига для шарика. Опора толкает пластину вдоль нормали с высотой p_normal_y.
+float BeadFillerCore::push_plate(float p_depth, float p_u, float p_v, float p_normal_y, float p_bead_weight) {
+	const float arm[3] = { p_normal_y, p_u * p_normal_y, p_v * p_normal_y };
+	float plate_weight = 0.0f;
+	for (int axis = 0; axis < 3; axis++) {
+		plate_weight += plate.inv_mass[axis] * arm[axis] * arm[axis];
+	}
+	if (plate_weight <= 1e-9f) {
+		return p_depth;
+	}
+	const float full_shift = p_depth * plate_weight / (plate_weight + p_bead_weight);
+	const float shift = p_bead_weight > 0.0f ? std::min(full_shift, PLATE_MAX_SHIFT) : full_shift;
+	const float push = shift / plate_weight;
+	for (int axis = 0; axis < 3; axis++) {
+		plate.pose[axis] += push * plate.inv_mass[axis] * arm[axis];
+	}
+	plate.pose[1] = clampf_fast(plate.pose[1], -PLATE_MAX_SLOPE, PLATE_MAX_SLOPE);
+	plate.pose[2] = clampf_fast(plate.pose[2], -PLATE_MAX_SLOPE, PLATE_MAX_SLOPE);
+	return p_depth - shift;
+}
+
+// Стенки и дно сильнее вещи: отодвинутый ею шарик остаётся в коробке.
+void BeadFillerCore::keep_in_cavity(HotPosRad &r_bead) const {
+	const float max_x = inner_half_x - r_bead.rad;
+	const float max_z = inner_half_z - r_bead.rad;
+	r_bead.px = clampf_fast(r_bead.px, -max_x, max_x);
+	r_bead.pz = clampf_fast(r_bead.pz, -max_z, max_z);
+	r_bead.py = std::max(r_bead.py, dynamic_support_y_f(r_bead.px, r_bead.pz) + r_bead.rad);
+}
+
+void BeadFillerCore::predict_plate(float p_dt, float p_acceleration) {
+	const float damping = std::exp(-PLATE_DAMPING * p_dt);
+	plate.velocity[0] += p_acceleration * p_dt;
+	for (int axis = 0; axis < 3; axis++) {
+		plate.velocity[axis] *= damping;
+		plate.pose[axis] += plate.velocity[axis] * p_dt;
+	}
+}
+
+// p_hold_plate оставляет пластину на месте: отступают только шарики.
+// Шарик под пластиной упирается в неё снизу. Выше её плоскости край вещи для него отвесная стенка, поэтому на вещь он не закатится.
+void BeadFillerCore::press_plate(HotPosRad *p_beads, HotAux *p_aux, int p_count, bool p_warmup, bool p_hold_plate) {
+	for (int k = 0; k < p_count; k++) {
+		HotPosRad &bead = p_beads[k];
+		const BeadFillerPlateContact contact = plate_contact(bead.px, bead.pz);
+		if (contact.out_squared >= bead.rad * bead.rad) {
+			continue;
+		}
+		HotAux &aux = p_aux[k];
+		const float above = bead.py - plate.height_at(plate.pose, contact.u, contact.v);
+		float push_u = 0.0f;
+		float push_v = 0.0f;
+		if (contact.out_squared > 1e-10f) {
+			const float rise = std::min(above, 0.0f);
+			const float distance = std::sqrt(contact.out_squared + rise * rise);
+			const float depth = bead.rad - distance;
+			if (depth <= 0.0f) {
+				continue;
+			}
+			const float inverse_distance = 1.0f / distance;
+			const bool sleeping = !p_warmup && aux.rest >= 1.0f && depth < 0.0014f;
+			const float push = p_hold_plate ? depth : push_plate(depth, contact.u, contact.v, -rise * inverse_distance, sleeping ? 0.0f : aux.inv_mass);
+			if (sleeping) {
+				continue;
+			}
+			aux.rest = 0.0f;
+			bead.py += push * rise * inverse_distance;
+			push_u = push * contact.out_u * inverse_distance;
+			push_v = push * contact.out_v * inverse_distance;
+		} else {
+			const BeadFillerPlateContact before = plate_contact(aux.prev_x, aux.prev_z);
+			if (aux.prev_y > plate.height_at(plate.prev_pose, before.u, before.v)) {
+				const float edge_u = plate.half_u - std::fabs(contact.u);
+				const float edge_v = plate.half_v - std::fabs(contact.v);
+				// Только что заскочивший возвращается за край сразу, лежащий на вещи скатывается с неё.
+				const bool just_came = before.out_squared > 0.0f;
+				const float way = std::min(edge_u, edge_v) + bead.rad;
+				const float step = just_came ? way : std::min(way, PLATE_SHED_STEP);
+				if (edge_u < edge_v) {
+					push_u = std::copysign(step, contact.u);
+				} else {
+					push_v = std::copysign(step, contact.v);
+				}
+				if (!just_came) {
+					bead.py = std::max(bead.py, bead.py - above + bead.rad);
+				}
+				aux.rest = 0.0f;
+			} else {
+				const float depth = above + bead.rad * plate.vertical_stretch();
+				if (depth <= 0.0f) {
+					continue;
+				}
+				const bool sleeping = !p_warmup && aux.rest >= 1.0f && depth < 0.0014f;
+				const float push = p_hold_plate ? depth : push_plate(depth, contact.u, contact.v, 1.0f, sleeping ? 0.0f : aux.inv_mass);
+				if (!sleeping) {
+					bead.py -= push;
+					aux.rest = 0.0f;
+					keep_in_cavity(bead);
+				}
+				continue;
+			}
+		}
+		bead.px += push_u * plate.cos_yaw + push_v * plate.sin_yaw;
+		bead.pz += -push_u * plate.sin_yaw + push_v * plate.cos_yaw;
+		keep_in_cavity(bead);
+	}
+	if (!p_hold_plate) {
+		keep_plate_above_floor();
+	}
+}
+
+void BeadFillerCore::keep_plate_above_floor() {
+	const float floor_y = on_carton_floor ? backing_floor_y : sim_floor_y;
+	for (int corner = 0; corner < 4; corner++) {
+		const float u = corner & 1 ? plate.half_u : -plate.half_u;
+		const float v = corner & 2 ? plate.half_v : -plate.half_v;
+		const float depth = floor_y - plate.height_at(plate.pose, u, v);
+		if (depth > 0.0f) {
+			push_plate(depth, u, v, 1.0f, 0.0f);
+		}
+	}
+}
+
+// Укладывает пластину на неподвижные шарики: она опускается, пока не ляжет на самые высокие из них.
+void BeadFillerCore::seat_plate() {
+	const int PASSES = 240;
+	const float DESCENT = 0.0004f;
+	struct Support {
+		float u, v, top;
+	};
+	std::vector<Support> supports;
+	float highest = on_carton_floor ? backing_floor_y : sim_floor_y;
+	for (int i = 0; i < simulated_count; i++) {
+		const BeadFillerPlateContact contact = plate_contact(px[i], pz[i]);
+		if (rad[i] > 0.0f && contact.out_squared < rad[i] * rad[i]) {
+			const float top = py[i] + std::sqrt(rad[i] * rad[i] - contact.out_squared);
+			supports.push_back({ contact.u, contact.v, top });
+			highest = std::max(highest, top);
+		}
+	}
+	plate.pose[0] = highest;
+	plate.pose[1] = plate.pose[2] = 0.0f;
+	for (int pass = 0; pass < PASSES; pass++) {
+		// К концу спуск затухает, чтобы пластина осталась на опоре, а не под ней.
+		plate.pose[0] -= DESCENT * (1.0f - (float)pass / (float)PASSES);
+		for (const Support &support : supports) {
+			const float depth = support.top - plate.height_at(plate.pose, support.u, support.v);
+			if (depth > 0.0f) {
+				push_plate(depth, support.u, support.v, 1.0f, 0.0f);
+			}
+		}
+		keep_plate_above_floor();
+	}
+	lift_plate_off_beads();
+	std::memcpy(plate.prev_pose, plate.pose, sizeof(plate.pose));
+	std::fill(plate.velocity, plate.velocity + 3, 0.0f);
+}
+
+// Куча растёт снизу. Вещь, над которой появились шарики, снова ложится поверх всех.
+void BeadFillerCore::lift_buried_plate() {
+	if (!plate.present) {
+		return;
+	}
+	for (int i = 0; i < simulated_count; i++) {
+		if (rad[i] <= 0.0f) {
+			continue;
+		}
+		const BeadFillerPlateContact contact = plate_contact(px[i], pz[i]);
+		if (contact.out_squared <= 1e-10f && py[i] > plate.height_at(plate.pose, contact.u, contact.v)) {
+			seat_plate();
+			return;
+		}
+	}
+}
+
+void BeadFillerCore::lift_plate_off_beads() {
+	float sunk = 0.0f;
+	for (int i = 0; i < simulated_count; i++) {
+		const BeadFillerPlateContact contact = plate_contact(px[i], pz[i]);
+		if (rad[i] <= 0.0f || contact.out_squared >= rad[i] * rad[i]) {
+			continue;
+		}
+		const float plate_y = plate.height_at(plate.pose, contact.u, contact.v);
+		if (py[i] < plate_y) {
+			const float reach = std::sqrt(rad[i] * rad[i] - contact.out_squared);
+			sunk = std::max(sunk, py[i] + reach * (contact.out_squared > 0.0f ? 1.0f : plate.vertical_stretch()) - plate_y);
+		}
+	}
+	plate.pose[0] += sunk;
+}
+
+void BeadFillerCore::settle() {
+	const BeadFillerMotion resting = {};
+	for (int step = 0; step < SETTLE_STEPS && awake; step++) {
+		step_pile(1.0 / 60.0, resting);
+	}
+	if (awake) {
+		sleep_all();
+	}
+}
+
 void BeadFillerCore::wake_all() {
-	std::fill(rest.begin(), rest.begin() + dynamic_count, 0.0f);
+	std::fill(rest.begin(), rest.begin() + simulated_count, 0.0f);
 	awake = true;
 	calm_seconds = 0.0;
 	still_seconds = 0.0;
+	relax_steps = 0;
+}
+
+void BeadFillerCore::fall_asleep() {
+	relax_steps = RELAX_STEPS;
+	separate_beads();
+}
+
+void BeadFillerCore::separate_beads() {
+	const float zero[3] = { 0.0f, 0.0f, 0.0f };
+	const float dt = 1.0f / 120.0f;
+	for (std::vector<float> *velocity : { &vx, &vy, &vz }) {
+		std::fill(velocity->begin(), velocity->begin() + simulated_count, 0.0f);
+	}
+	const SubstepResult result = substep_range(0, simulated_count, dt, zero, zero, zero, 0.0f, true, false);
+	relax_steps--;
+	pile_dirty = true;
+	if (relax_steps <= 0 || result.max_awake_speed * dt < RELAXED_TRAVEL) {
+		relax_steps = 0;
+		sleep_all();
+	}
 }
 
 void BeadFillerCore::sleep_all() {
-	std::fill(vx.begin(), vx.begin() + dynamic_count, 0.0f);
-	std::fill(vy.begin(), vy.begin() + dynamic_count, 0.0f);
-	std::fill(vz.begin(), vz.begin() + dynamic_count, 0.0f);
-	std::fill(rest.begin(), rest.begin() + dynamic_count, 1.0f);
+	std::fill(vx.begin(), vx.begin() + simulated_count, 0.0f);
+	std::fill(vy.begin(), vy.begin() + simulated_count, 0.0f);
+	std::fill(vz.begin(), vz.begin() + simulated_count, 0.0f);
+	std::fill(rest.begin(), rest.begin() + simulated_count, 1.0f);
+	if (plate.present) {
+		lift_plate_off_beads();
+		std::fill(plate.velocity, plate.velocity + 3, 0.0f);
+	}
 	awake = false;
+	relax_steps = 0;
 	calm_seconds = 0.0;
 	still_seconds = 0.0;
 	smoothed_shear_agitation = 0.0;
 	update_ambient_occlusion_and_visibility(0.0f, true);
+	if (on_carton_floor) {
+		update_pile_surface();
+	}
 	pile_dirty = true;
 }
 
 bool BeadFillerCore::is_pile_still() const {
+	if (plate.present && plate.corner_travel(still_plate, plate.pose) > 0.001f) {
+		return false;
+	}
 	const float *px_p = px.data();
 	const float *py_p = py.data();
 	const float *pz_p = pz.data();
@@ -483,8 +1120,8 @@ bool BeadFillerCore::is_pile_still() const {
 	const float *sy_p = still_y.data();
 	const float *sz_p = still_z.data();
 	const float *rest_p = rest.data();
-	for (int i = 0; i < dynamic_count; i++) {
-		if (rest_p[i] >= 1.0f) {
+	for (int i = 0; i < simulated_count; i++) {
+		if (rest_p[i] >= 1.0f || rad[i] <= 0.0f) {
 			continue;
 		}
 		const float dx = px_p[i] - sx_p[i];
@@ -505,12 +1142,12 @@ void BeadFillerCore::trigger_impulse(double p_vertical_strength, double p_carry_
 	const float cz = (float)p_carry_z;
 	const float fx = (float)p_focus_x;
 	const float fz = (float)p_focus_z;
-	const float rb = (float)p_radial_burst;
+	const float rb = (float)p_radial_burst * (on_carton_floor ? BURST_ON_FLOOR : 1.0f);
 	const bool has_radial = rb > 0.001f;
 
-	for (int i = 0; i < dynamic_count; i++) {
+	for (int i = 0; i < simulated_count; i++) {
 		const float exposure = exposed[i];
-		const float height_fraction = clampf_fast((py[i] - sim_floor_y) * (1.0f / 0.06f), 0.0f, 1.0f);
+		const float height_fraction = clampf_fast((py[i] - activity_floor_y) * (1.0f / 0.06f), 0.0f, 1.0f);
 		const float layer_gain = (0.14f + 0.86f * height_fraction * height_fraction) * (0.45f + 0.55f * exposure);
 
 		const float dx = px[i] - fx;
@@ -552,7 +1189,7 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 
 	std::vector<int> chosen;
 	chosen.reserve(count);
-	std::vector<uint8_t> used(dynamic_count, 0);
+	std::vector<uint8_t> used(simulated_count, 0);
 
 	for (int k = 0; k < count; k++) {
 		int best_index = -1;
@@ -571,11 +1208,14 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 		const double direction_z = std::sin(target_angle);
 
 		for (int s = 0; s < 140; s++) {
-			const int index = (int)std::floor(random() * dynamic_count);
-			if (used[index]) {
+			const int index = (int)std::floor(random() * simulated_count);
+			if (used[index] || rad[index] < full_rad[index]) {
 				continue;
 			}
-			if (py[index] < sim_floor_y + 0.034f) {
+			if (plate.present && plate_contact(px[index], pz[index]).out_squared < rad[index] * rad[index]) {
+				continue;
+			}
+			if (py[index] < activity_floor_y + 0.034f) {
 				continue;
 			}
 
@@ -584,7 +1224,7 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 			const double edge_proximity = std::max(std::fabs(nx), std::fabs(nz));
 			const double direction_alignment = nx * direction_x + nz * direction_z;
 
-			double score = ((double)py[index] - (double)sim_floor_y) * 28.0 + exposed[index] * 2.2 + edge_proximity * 1.7 +
+			double score = ((double)py[index] - (double)activity_floor_y) * 28.0 + exposed[index] * 2.2 + edge_proximity * 1.7 +
 					direction_alignment * 1.45 + random() * 0.65;
 
 			if (p_ejection.has_focus) {
@@ -621,9 +1261,9 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 	for (int k = 0; k < (int)chosen.size(); k++) {
 		const int index = chosen[k];
 		const double lx = px[index];
-		const double ly = py[index];
+		const double ly = (double)get_drawn_height(index) + (double)pile_offset;
 		const double lz = pz[index];
-		const double r = target_rad[index];
+		const double r = full_rad[index];
 
 		const double distance_pos_x = shape.inner_half_x - lx;
 		const double distance_neg_x = shape.inner_half_x + lx;
@@ -675,6 +1315,18 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 			up_speed = (1.36 + random() * 0.3) * (0.9 + p_ejection.energy * 0.15);
 		}
 
+		// Из неполной коробки шарик взлетает со своего места: разгоняется до края и у стенки поднимается вдоль неё.
+		const double climb = shape.outer_height + r - ly - 0.004;
+		const bool below_rim = (on_carton_floor || fill_depth > 0.0) && climb > 0.0;
+		if (below_rim) {
+			const double launch_speed = std::sqrt(up_speed * up_speed + 2.0 * WORLD_GRAVITY * climb);
+			const double climb_seconds = std::max((launch_speed - up_speed) / WORLD_GRAVITY, 1e-4);
+			const double wall_x = (shape.inner_half_x - r - lx * (out_x < 0.0 ? -1.0 : 1.0)) / std::max(std::fabs(out_x), 1e-4);
+			const double wall_z = (shape.inner_half_z - r - lz * (out_z < 0.0 ? -1.0 : 1.0)) / std::max(std::fabs(out_z), 1e-4);
+			out_speed = std::min(out_speed, std::max(0.55, std::min(wall_x, wall_z) / climb_seconds));
+			up_speed = launch_speed * (1.0 + 0.5 * AIR_DRAG * climb_seconds);
+		}
+
 		const double local_position[3] = { lx, ly + 0.004, lz };
 		double world_position[3];
 		transform_vector(basis, local_position, world_position);
@@ -700,6 +1352,7 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 		bead.color[1] = color_g[index];
 		bead.color[2] = color_b[index];
 		bead.age = 0.0;
+		bead.leaving_cavity = below_rim;
 		bead.rest_time = 0.0;
 		bead.max_life = far_profile ? 4.3 + random() * 0.9 : 3.5 + random() * 0.8;
 		bead.fade_start_age = bead.max_life - 0.5;
@@ -714,6 +1367,13 @@ int BeadFillerCore::eject(const BeadFillerEjection &p_ejection, const BeadFiller
 		bead.floor_known = false;
 		spawned++;
 
+		if (on_carton_floor) {
+			std::vector<int32_t> near_floor;
+			near_floor_beads(near_floor);
+			place_on_floor(index, near_floor);
+			has_growing_beads = true;
+			continue;
+		}
 		const double refill_x = (random() - 0.5) * (shape.inner_half_x * 1.65);
 		const double refill_z = (random() - 0.5) * (shape.inner_half_z * 1.65);
 		const float start_radius = (float)(r * 0.32);
@@ -781,6 +1441,7 @@ void BeadFillerCore::step_pile(double p_delta, const BeadFillerMotion &p_motion)
 	const double acceleration = std::sqrt(inertial[0] * inertial[0] + inertial[1] * inertial[1] + inertial[2] * inertial[2]);
 	const double rotation = std::sqrt(angular[0] * angular[0] + angular[1] * angular[1] + angular[2] * angular[2]);
 	const bool external_active = acceleration > 0.85 || rotation > 0.45 || p_motion.agitation > 0.08;
+	beads_renumbered = false;
 
 	if (external_active) {
 		wake_all();
@@ -791,22 +1452,16 @@ void BeadFillerCore::step_pile(double p_delta, const BeadFillerMotion &p_motion)
 		return;
 	}
 
-	if (has_growing_beads) {
-		bool still_growing = false;
-		const float grow_step = (float)(0.036 * dt);
-		for (int i = 0; i < dynamic_count; i++) {
-			if (rad[i] < target_rad[i]) {
-				const float next_r = rad[i] + grow_step;
-				if (next_r < target_rad[i]) {
-					rad[i] = next_r;
-					still_growing = true;
-				} else {
-					rad[i] = target_rad[i];
-				}
-			}
-		}
-		has_growing_beads = still_growing;
+	if (relax_steps > 0) {
+		separate_beads();
+		return;
 	}
+	apply_fill();
+	if (has_growing_beads) {
+		step_radii((float)(RADIUS_SPEED * dt));
+	}
+	const bool pile_rises = rise_left > 0.0f;
+	rise_left = std::max(0.0f, rise_left - PILE_RISE_SPEED * (float)dt);
 
 	const float f_gravity[3] = { (float)p_motion.gravity[0], (float)p_motion.gravity[1], (float)p_motion.gravity[2] };
 	const float f_inertial[3] = { (float)inertial[0], (float)inertial[1], (float)inertial[2] };
@@ -816,11 +1471,11 @@ void BeadFillerCore::step_pile(double p_delta, const BeadFillerMotion &p_motion)
 	const int substeps = 2;
 	const float sub_dt = (float)(dt * 0.5);
 	float frame_shear = 0.0f;
-	int awake_count = dynamic_count;
+	int awake_count = simulated_count;
 	float max_awake_speed = 0.0f;
 
 	for (int s = 0; s < substeps; s++) {
-		const SubstepResult result = substep_range(0, dynamic_count, sub_dt, f_gravity, f_inertial, f_angular, f_agitation, false, false);
+		const SubstepResult result = substep_range(0, simulated_count, sub_dt, f_gravity, f_inertial, f_angular, f_agitation, false, false);
 		frame_shear += result.shear;
 		awake_count = result.awake_count;
 		if (result.max_awake_speed > max_awake_speed) {
@@ -832,37 +1487,42 @@ void BeadFillerCore::step_pile(double p_delta, const BeadFillerMotion &p_motion)
 	smoothed_shear_agitation += ((double)frame_shear - smoothed_shear_agitation) * agitation_blend;
 	// Во время движения сохраняем стабильные слоты MultiMesh (для чистого TAA), только дописывая вскрывшиеся шарики.
 	update_ambient_occlusion_and_visibility((float)(1.0 - std::exp(-16.0 * dt)), false);
+	if (on_carton_floor) {
+		update_pile_surface();
+	}
 	pile_dirty = true;
 
-	if (external_active || has_growing_beads) {
+	if (external_active || has_growing_beads || pile_rises) {
 		calm_seconds = 0.0;
 		still_seconds = 0.0;
 		return;
 	}
 	if (awake_count == 0) {
-		sleep_all();
+		fall_asleep();
 		return;
 	}
-	const int calm_tail_beads = std::max(16, dynamic_count / 64);
+	const int calm_tail_beads = std::max(16, simulated_count / 64);
 	if (max_awake_speed < 0.028f || (awake_count <= calm_tail_beads && max_awake_speed < 0.055f)) {
 		calm_seconds += dt;
 		if (calm_seconds >= 0.2) {
-			sleep_all();
+			fall_asleep();
 			return;
 		}
 	} else {
 		calm_seconds = 0.0;
 	}
 	if (still_seconds == 0.0) {
-		std::memcpy(still_x.data(), px.data(), dynamic_count * sizeof(float));
-		std::memcpy(still_y.data(), py.data(), dynamic_count * sizeof(float));
-		std::memcpy(still_z.data(), pz.data(), dynamic_count * sizeof(float));
+		std::memcpy(still_x.data(), px.data(), simulated_count * sizeof(float));
+		std::memcpy(still_y.data(), py.data(), simulated_count * sizeof(float));
+		std::memcpy(still_z.data(), pz.data(), simulated_count * sizeof(float));
+		std::memcpy(still_plate, plate.pose, sizeof(still_plate));
 	}
 	still_seconds += dt;
 	if (still_seconds >= STILLNESS_WINDOW) {
 		if (is_pile_still()) {
-			sleep_all();
-		} else {
+			fall_asleep();
+		} else if (still_seconds > STILLNESS_WINDOW + dt * 1.5) {
+			// Зажатый шарик качается через шаг: сравнение повторяется на соседнем шаге, в той же фазе.
 			still_seconds = 0.0;
 		}
 	}
@@ -977,7 +1637,6 @@ inline void BeadFillerCore::resolve_pair_hot(HotPosRad &r_pa, HotPosRad &r_pb, H
 }
 
 BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_end, float p_dt, const float p_gravity[3], const float p_inertial[3], const float p_angular[3], float p_agitation, bool p_warmup, bool p_backing_floor) {
-	const int range_count = p_end - p_start;
 	const float gx = p_gravity[0];
 	const float gy = p_gravity[1];
 	const float gz = p_gravity[2];
@@ -995,11 +1654,23 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 	const float inv_inertial_h = inertial_horizontal > 1e-4f ? 1.0f / inertial_horizontal : 0.0f;
 	const float inv_gravity_h = gravity_horizontal > 1e-4f ? 1.0f / gravity_horizontal : 0.0f;
 
+	const float ceiling_y = on_carton_floor ? activity_floor_y + SETTLED_LAYERS_HEIGHT + CEILING_ABOVE_SURFACE : carry_ceiling_y;
+
+	if (plate.present) {
+		std::memcpy(plate.prev_pose, plate.pose, sizeof(plate.pose));
+		if (!p_warmup) {
+			predict_plate(p_dt, gy + iy);
+		}
+	}
+
 	// 1. Прогноз положений и подсчёт шариков по ячейкам 3D-сетки (с каймой 1 ячейка со всех сторон).
 	std::memset(cell_count.data(), 0, pad_total * sizeof(int32_t));
 	std::memset(cell_has_awake.data(), 0, pad_total * sizeof(uint8_t));
 
 	for (int i = p_start; i < p_end; i++) {
+		if (rad[i] <= 0.0f) {
+			continue;
+		}
 		const float x0 = px[i];
 		const float y0 = py[i];
 		const float z0 = pz[i];
@@ -1014,7 +1685,7 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 
 		if (!is_sleeping) {
 			const float exposure = exposed[i];
-			const float height_fraction = clampf_fast((y0 - sim_floor_y) * (1.0f / 0.06f), 0.0f, 1.0f);
+			const float height_fraction = clampf_fast((y0 - activity_floor_y) * (1.0f / 0.06f), 0.0f, 1.0f);
 			const float static_threshold = (1.52f + (1.0f - exposure) * 3.2f) * mu_scale[i];
 
 			float effective_ix = 0.0f;
@@ -1077,6 +1748,10 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 			nx_pos = x0 + velocity_x * p_dt;
 			ny_pos = y0 + velocity_y * p_dt;
 			nz_pos = z0 + velocity_z * p_dt;
+			// В стоящей коробке потолок ограничивает подскок. Лежащую кучку он не сжимает: зажатая, она дрожит без конца.
+			if (settling_calm) {
+				ny_pos = std::min(ny_pos, std::max(y0, ceiling_y - rad[i] * 0.2f));
+			}
 			px[i] = nx_pos;
 			py[i] = ny_pos;
 			pz[i] = nz_pos;
@@ -1125,6 +1800,9 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 	HotPosRad *hot_pos = sorted_pos.data();
 	HotAux *hot_aux = sorted_aux.data();
 	for (int i = p_start; i < p_end; i++) {
+		if (rad[i] <= 0.0f) {
+			continue;
+		}
 		const int cell = bead_cell[i];
 		const int dst = cell_end[cell]++;
 		hot_pos[dst] = { px[i], py[i], pz[i], rad[i] };
@@ -1146,7 +1824,8 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 	const float kinetic_friction = p_warmup ? 0.24f : 0.30f;
 	const bool static_friction = !p_warmup && settling_calm;
 	const float floor_friction = static_friction ? 0.06f : 0.48f;
-	const float floor_guard_y = (p_backing_floor ? backing_floor_y : sim_floor_y) + 0.0065f;
+	const float floor_guard_y = (p_backing_floor || on_carton_floor ? backing_floor_y : sim_floor_y) + 0.0065f;
+	const int bead_count = running;
 	const int occ_count = (int)occupied_cells.size();
 	const int32_t *occ_ptr = occupied_cells.data();
 	const int32_t *c_start = cell_start.data();
@@ -1190,8 +1869,12 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 			}
 		}
 
+		if (plate.present) {
+			press_plate(hot_pos, hot_aux, bead_count, p_warmup, false);
+		}
+
 		// Стенки полости и гладкая опора (тригонометрия считается только для нижнего слоя рядом с дном).
-		for (int k = 0; k < range_count; k++) {
+		for (int k = 0; k < bead_count; k++) {
 			HotAux &ha = hot_aux[k];
 			if (!p_warmup && ha.rest >= 1.0f) {
 				continue;
@@ -1232,8 +1915,8 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 				}
 			}
 
-			const float max_y = carry_ceiling_y - r * 0.2f;
-			if (!p_warmup && y > max_y) {
+			const float max_y = ceiling_y - r * 0.2f;
+			if (!p_warmup && !settling_calm && y > max_y) {
 				y = max_y;
 			}
 
@@ -1247,13 +1930,17 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 		}
 	}
 
+	if (plate.present) {
+		press_plate(hot_pos, hot_aux, bead_count, p_warmup, true);
+	}
+
 	// 4. Записываем результаты обратно в SoA и обновляем скорости и послойный сон.
 	const float inverse_dt = 1.0f / p_dt;
 	float total_top_speed = 0.0f;
 	int top_count = 0;
 	SubstepResult result;
 
-	for (int k = 0; k < range_count; k++) {
+	for (int k = 0; k < bead_count; k++) {
 		const HotPosRad &hp = hot_pos[k];
 		const HotAux &ha = hot_aux[k];
 		const int i = ha.orig_index;
@@ -1269,7 +1956,7 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 			continue;
 		}
 
-		const float height_bonus = clampf_fast((hp.py - (sim_floor_y + 0.034f)) * (1.0f / 0.022f), 0.0f, 1.0f);
+		const float height_bonus = clampf_fast((hp.py - (activity_floor_y + 0.034f)) * (1.0f / 0.022f), 0.0f, 1.0f);
 		const float target_exposure = clampf_fast((1.0f - (float)ha.upper_count * 0.46f) * (0.45f + 0.55f * height_bonus), 0.0f, 1.0f);
 		const float next_exp = ha.exposed + (target_exposure - ha.exposed) * 0.35f;
 		exposed[i] = next_exp;
@@ -1316,6 +2003,16 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 		}
 	}
 
+	if (plate.present) {
+		for (int axis = 0; axis < 3; axis++) {
+			const float reach = axis == 0 ? 1.0f : (axis == 1 ? plate.half_u : plate.half_v);
+			const float speed = (plate.pose[axis] - plate.prev_pose[axis]) * inverse_dt * reach;
+			plate.velocity[axis] = p_warmup ? 0.0f : clampf_fast(speed, -PLATE_MAX_SPEED, PLATE_MAX_SPEED) / reach;
+		}
+		const float plate_speed = plate.corner_travel(plate.prev_pose, plate.pose) * inverse_dt;
+		result.max_awake_speed = std::max(result.max_awake_speed, plate_speed);
+		result.awake_count += plate_speed > 0.028f;
+	}
 	result.shear = top_count > 0 ? std::min(1.5f, (total_top_speed / (float)top_count) * 2.8f) : 0.0f;
 	return result;
 }
@@ -1326,7 +2023,10 @@ BeadFillerCore::SubstepResult BeadFillerCore::substep_range(int p_start, int p_e
 void BeadFillerCore::update_ambient_occlusion_and_visibility(float p_alpha, bool p_compact_visible) {
 	std::fill(dynamic_cover_field.begin(), dynamic_cover_field.end(), backing_floor_y);
 
-	for (int i = 0; i < dynamic_count; i++) {
+	for (int i = 0; i < simulated_count; i++) {
+		if (rad[i] <= 0.0f) {
+			continue;
+		}
 		const int cell = height_field_index(px[i], pz[i]);
 		dynamic_cell_index[i] = cell;
 		const float top_y = py[i] + rad[i];
@@ -1362,7 +2062,10 @@ void BeadFillerCore::update_ambient_occlusion_and_visibility(float p_alpha, bool
 	}
 
 	const bool update_ao = p_alpha > 0.0f;
-	for (int i = 0; i < dynamic_count; i++) {
+	for (int i = 0; i < simulated_count; i++) {
+		if (rad[i] <= 0.0f) {
+			continue;
+		}
 		const int cell = dynamic_cell_index[i];
 		const float top_y = py[i] + rad[i];
 		if (update_ao) {
@@ -1390,7 +2093,7 @@ void BeadFillerCore::update_ambient_occlusion_and_visibility(float p_alpha, bool
 		}
 	}
 
-	for (int s = 0; s < static_count; s++) {
+	for (int s = 0; s < total_count - simulated_count; s++) {
 		const int index = dynamic_count + s;
 		const int cell = static_cell_index[s];
 		const float top_y = py[index] + rad[index];
@@ -1414,7 +2117,7 @@ void BeadFillerCore::update_ambient_occlusion_and_visibility(float p_alpha, bool
 void BeadFillerCore::step_world_beads(double p_delta, const BeadFillerFrame &p_frame, BeadFillerSurroundings &p_surroundings) {
 	const double dt = std::min(0.033, std::max(0.001, p_delta));
 	bool any_active = false;
-	const double air_drag = std::exp(-1.12 * dt);
+	const double air_drag = std::exp(-AIR_DRAG * dt);
 
 	const double *basis = p_frame.basis;
 	const double det = std::fabs(
@@ -1441,7 +2144,7 @@ void BeadFillerCore::step_world_beads(double p_delta, const BeadFillerFrame &p_f
 		const bool on_floor = bead.floor_known && bead.y <= floor_y + bead.radius + 0.0025 && std::fabs(bead.vy) < 0.08;
 
 		if (!on_floor) {
-			bead.vy -= 8.65 * dt;
+			bead.vy -= WORLD_GRAVITY * dt;
 			bead.vx *= air_drag;
 			bead.vy *= air_drag;
 			bead.vz *= air_drag;
@@ -1472,7 +2175,9 @@ void BeadFillerCore::step_world_beads(double p_delta, const BeadFillerFrame &p_f
 			bead.y += bead.vy * dt;
 			bead.z += bead.vz * dt;
 
-			if (bead.age > 0.055) {
+			if (bead.leaving_cavity) {
+				climb_out_of_cavity(bead, p_frame, inv_world_scale);
+			} else if (bead.age > 0.055) {
 				collide_world_bead_with_box(bead, p_frame, inv_world_scale);
 			}
 
@@ -1520,6 +2225,24 @@ void BeadFillerCore::step_world_beads(double p_delta, const BeadFillerFrame &p_f
 	if (any_active) {
 		world_dirty = true;
 	}
+}
+
+void BeadFillerCore::climb_out_of_cavity(BeadFillerWorldBead &r_bead, const BeadFillerFrame &p_frame, double p_inv_world_scale) {
+	const double offset[3] = { r_bead.x - p_frame.origin[0], r_bead.y - p_frame.origin[1], r_bead.z - p_frame.origin[2] };
+	double local[3];
+	transform_vector(p_frame.inverse_basis, offset, local);
+	const double r = r_bead.radius * p_inv_world_scale;
+	if (local[1] >= shape.outer_height + r * 0.4) {
+		r_bead.leaving_cavity = false;
+		return;
+	}
+	local[0] = clampd_fast(local[0], r - shape.inner_half_x, shape.inner_half_x - r);
+	local[2] = clampd_fast(local[2], r - shape.inner_half_z, shape.inner_half_z - r);
+	double world[3];
+	transform_vector(p_frame.basis, local, world);
+	r_bead.x = world[0] + p_frame.origin[0];
+	r_bead.y = world[1] + p_frame.origin[1];
+	r_bead.z = world[2] + p_frame.origin[2];
 }
 
 void BeadFillerCore::collide_world_bead_with_box(BeadFillerWorldBead &r_bead, const BeadFillerFrame &p_frame, double p_inv_world_scale) {

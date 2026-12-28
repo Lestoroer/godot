@@ -14,7 +14,8 @@ const int INSTANCE_FLOATS = 20;
 const double WALL_RESTITUTION = 0.55;
 const double FLOOR_SEARCH_DEPTH = 5.0;
 // Шарик, занявший место вылетевшего, переносится в глубину кучи сразу, без промежуточных положений.
-const double BLEND_JUMP_LIMIT = 0.03;
+// Порог выше пути самого быстрого шарика кучи за шаг: иначе он показывался бы на шаг впереди соседей.
+const double BLEND_JUMP_LIMIT = 0.048;
 // Преобразование одного экземпляра без цвета и данных.
 const int SHADOW_FLOATS = 12;
 // Пятно тени: зазор над опорой, размер у лежащего шарика в его радиусах, рост и исчезновение с высотой.
@@ -49,7 +50,14 @@ inline void write_instance(float *r_instance, float p_x, float p_y, float p_z, f
 } // namespace
 
 void BeadFillerSimulation::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("setup", "inner_half", "rim_y", "outer_half", "outer_height", "seed"), &BeadFillerSimulation::setup);
+	ClassDB::bind_method(D_METHOD("setup", "inner_half", "rim_y", "outer_half", "outer_height", "seed", "floor_y", "fill_depth"), &BeadFillerSimulation::setup, DEFVAL(-1e6), DEFVAL(0.0));
+	ClassDB::bind_method(D_METHOD("set_fill_depth", "depth"), &BeadFillerSimulation::set_fill_depth);
+	ClassDB::bind_method(D_METHOD("get_pile_offset"), &BeadFillerSimulation::get_pile_offset);
+	ClassDB::bind_method(D_METHOD("is_on_carton_floor"), &BeadFillerSimulation::is_on_carton_floor);
+	ClassDB::bind_method(D_METHOD("get_surface_height"), &BeadFillerSimulation::get_surface_height);
+	ClassDB::bind_method(D_METHOD("set_plate", "center", "half", "yaw"), &BeadFillerSimulation::set_plate);
+	ClassDB::bind_method(D_METHOD("clear_plate"), &BeadFillerSimulation::clear_plate);
+	ClassDB::bind_method(D_METHOD("get_plate_plane", "blend"), &BeadFillerSimulation::get_plate_plane);
 	ClassDB::bind_method(D_METHOD("clear_flaps"), &BeadFillerSimulation::clear_flaps);
 	ClassDB::bind_method(D_METHOD("add_flap", "along_x", "sign", "hinge_position", "hinge_y", "length", "half_span", "elevation"), &BeadFillerSimulation::add_flap);
 	ClassDB::bind_method(D_METHOD("set_surroundings", "space", "collision_mask", "excluded_bodies"), &BeadFillerSimulation::set_surroundings);
@@ -90,21 +98,33 @@ void BeadFillerSimulation::_run_async_steps(void *p_userdata) {
 	if (!c || self->running_steps.is_empty()) {
 		return;
 	}
-	const int count = c->get_dynamic_count();
 	const int step_count = self->running_steps.size();
 	for (int s = 0; s < step_count; s++) {
 		if (s == step_count - 1) {
-			float *previous = self->previous_pile.ptrw();
-			std::memcpy(previous, c->px.data(), count * sizeof(float));
-			std::memcpy(previous + count, c->py.data(), count * sizeof(float));
-			std::memcpy(previous + count * 2, c->pz.data(), count * sizeof(float));
+			self->_remember_pile();
 		}
 		const PendingStep &ps = self->running_steps[s];
 		c->step_pile(ps.delta, ps.motion);
+		if (c->are_beads_renumbered()) {
+			self->_remember_pile();
+		}
 	}
 }
 
-void BeadFillerSimulation::setup(const Vector2 &p_inner_half, float p_rim_y, const Vector2 &p_outer_half, float p_outer_height, int p_seed) {
+void BeadFillerSimulation::_remember_pile() {
+	const int count = core->get_total_count();
+	previous_pile.resize(count * 3);
+	float *previous = previous_pile.ptrw();
+	std::memcpy(previous, core->px.data(), count * sizeof(float));
+	for (int i = 0; i < count; i++) {
+		previous[count + i] = core->get_drawn_height(i);
+	}
+	std::memcpy(previous + count * 2, core->pz.data(), count * sizeof(float));
+	std::memcpy(previous_plate, core->get_plate().pose, sizeof(previous_plate));
+	previous_plate[0] -= core->get_rise_left();
+}
+
+void BeadFillerSimulation::setup(const Vector2 &p_inner_half, float p_rim_y, const Vector2 &p_outer_half, float p_outer_height, int p_seed, float p_floor_y, float p_fill_depth) {
 	ERR_FAIL_COND(p_inner_half.x <= 0.0 || p_inner_half.y <= 0.0);
 	_wait_step_task();
 	queued_steps.clear();
@@ -115,15 +135,78 @@ void BeadFillerSimulation::setup(const Vector2 &p_inner_half, float p_rim_y, con
 	shape.outer_half_x = p_outer_half.x;
 	shape.outer_half_z = p_outer_half.y;
 	shape.outer_height = p_outer_height;
+	shape.floor_y = p_floor_y;
 	if (core) {
 		delete core;
 	}
 	core = new BeadFillerCore(shape, (uint32_t)p_seed);
-	const int dynamic_count = core->get_dynamic_count();
-	previous_pile.resize(dynamic_count * 3);
+	if (p_fill_depth > 0.0f) {
+		core->set_fill_depth(p_fill_depth);
+		core->settle();
+	}
+	_remember_pile();
 	pile_buffer.resize(core->get_total_count() * INSTANCE_FLOATS);
 	std::memset(pile_buffer.ptrw(), 0, pile_buffer.size() * sizeof(float));
 	_apply_flaps();
+}
+
+void BeadFillerSimulation::set_fill_depth(float p_depth) {
+	ERR_FAIL_NULL(core);
+	_wait_step_task();
+	core->set_fill_depth(p_depth);
+}
+
+float BeadFillerSimulation::get_pile_offset() const {
+	return core ? (float)core->get_pile_offset() : 0.0f;
+}
+
+bool BeadFillerSimulation::is_on_carton_floor() {
+	_wait_step_task();
+	return core && core->is_on_carton_floor();
+}
+
+float BeadFillerSimulation::get_surface_height() {
+	_wait_step_task();
+	return core ? (float)core->get_surface_height() : 0.0f;
+}
+
+void BeadFillerSimulation::set_plate(const Vector2 &p_center, const Vector2 &p_half, float p_yaw) {
+	ERR_FAIL_NULL(core);
+	ERR_FAIL_COND(!(p_half.x > 0.0f && p_half.y > 0.0f));
+	_wait_step_task();
+	BeadFillerFootprint footprint;
+	footprint.center_x = p_center.x;
+	footprint.center_z = p_center.y;
+	footprint.half_u = p_half.x;
+	footprint.half_v = p_half.y;
+	footprint.yaw = p_yaw;
+	core->set_plate(footprint);
+	std::memcpy(previous_plate, core->get_plate().pose, sizeof(previous_plate));
+	previous_plate[0] -= core->get_rise_left();
+}
+
+void BeadFillerSimulation::clear_plate() {
+	ERR_FAIL_NULL(core);
+	_wait_step_task();
+	core->clear_plate();
+}
+
+Vector3 BeadFillerSimulation::get_plate_plane(float p_blend) {
+	ERR_FAIL_NULL_V(core, Vector3());
+	_wait_step_task();
+	const BeadFillerPlate &plate = core->get_plate();
+	if (!plate.present) {
+		return Vector3(0.0f, (float)core->get_surface_height(), 0.0f);
+	}
+	const float blend = core->is_awake() ? CLAMP(p_blend, 0.0f, 1.0f) : 1.0f;
+	float pose[3];
+	for (int axis = 0; axis < 3; axis++) {
+		pose[axis] = Math::lerp(previous_plate[axis], plate.pose[axis] - (axis == 0 ? core->get_rise_left() : 0.0f), blend);
+	}
+	const float slope_x = pose[1] * plate.cos_yaw + pose[2] * plate.sin_yaw;
+	const float slope_z = -pose[1] * plate.sin_yaw + pose[2] * plate.cos_yaw;
+	const float height = pose[0] - slope_x * plate.center_x - slope_z * plate.center_z;
+	return Vector3(slope_x, height + (float)core->get_pile_offset(), slope_z);
 }
 
 void BeadFillerSimulation::clear_flaps() {
@@ -217,13 +300,11 @@ void BeadFillerSimulation::step_pile(float p_delta, const Vector3 &p_gravity, co
 		motion.angular_velocity[axis] = p_angular_velocity[axis];
 	}
 	motion.agitation = p_agitation;
-	const int count = core->get_dynamic_count();
-	previous_pile.resize(count * 3);
-	float *previous = previous_pile.ptrw();
-	std::memcpy(previous, core->px.data(), count * sizeof(float));
-	std::memcpy(previous + count, core->py.data(), count * sizeof(float));
-	std::memcpy(previous + count * 2, core->pz.data(), count * sizeof(float));
+	_remember_pile();
 	core->step_pile(p_delta, motion);
+	if (core->are_beads_renumbered()) {
+		_remember_pile();
+	}
 }
 
 void BeadFillerSimulation::queue_pile_step(float p_delta, const Vector3 &p_gravity, const Vector3 &p_inertial_acceleration, const Vector3 &p_angular_velocity, float p_agitation) {
@@ -283,6 +364,8 @@ void BeadFillerSimulation::step_world_beads(float p_delta, const Transform3D &p_
 	if (!core->has_active_world_beads()) {
 		return;
 	}
+	// Шаг кучи и вылетевшие шарики берут случайные числа из одного ряда.
+	_wait_step_task();
 	previous_world.resize(BeadFillerCore::MAX_WORLD_BEADS * 3);
 	previous_world_active.resize(BeadFillerCore::MAX_WORLD_BEADS);
 	float *prev_w = previous_world.ptrw();
@@ -403,8 +486,7 @@ float BeadFillerSimulation::get_bed_height(const Vector2 &p_point) const {
 
 int BeadFillerSimulation::_write_pile_buffer(double p_blend) {
 	const int total = core->get_total_count();
-	const int dynamic_count = core->get_dynamic_count();
-	const bool blend = p_blend < 1.0 && previous_pile.size() == dynamic_count * 3;
+	const bool blend = p_blend < 1.0 && previous_pile.size() == total * 3;
 	const float blend_f = (float)p_blend;
 	const float jump_limit_sq = (float)(BLEND_JUMP_LIMIT * BLEND_JUMP_LIMIT);
 	const float *previous = previous_pile.ptr();
@@ -415,7 +497,6 @@ int BeadFillerSimulation::_write_pile_buffer(double p_blend) {
 	float *buffer = pile_buffer.ptrw();
 
 	const float *px_p = core->px.data();
-	const float *py_p = core->py.data();
 	const float *pz_p = core->pz.data();
 	const float *rad_p = core->rad.data();
 	const float *cr_p = core->color_r.data();
@@ -429,12 +510,12 @@ int BeadFillerSimulation::_write_pile_buffer(double p_blend) {
 	for (int slot = 0; slot < vis_count; slot++) {
 		const int i = vis_ptr[slot];
 		float x = px_p[i];
-		float y = py_p[i];
+		float y = core->get_drawn_height(i);
 		float z = pz_p[i];
-		if (blend && i < dynamic_count) {
+		if (blend) {
 			const float from_x = previous[i];
-			const float from_y = previous[dynamic_count + i];
-			const float from_z = previous[dynamic_count * 2 + i];
+			const float from_y = previous[total + i];
+			const float from_z = previous[total * 2 + i];
 			const float dx = x - from_x;
 			const float dy = y - from_y;
 			const float dz = z - from_z;
