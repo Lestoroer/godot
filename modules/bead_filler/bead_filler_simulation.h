@@ -31,6 +31,7 @@ class BeadFillerSimulation : public RefCounted, BeadFillerSurroundings {
 	Vector<float> shadow_buffer;
 	// Положения перед последним шагом: между шагами расчёта кадр показывает промежуточное состояние.
 	Vector<float> previous_pile;
+	float previous_plate[3] = {};
 	Vector<float> previous_world;
 	Vector<uint8_t> previous_world_active;
 	bool pile_blending = false;
@@ -44,6 +45,7 @@ class BeadFillerSimulation : public RefCounted, BeadFillerSurroundings {
 	static void _run_async_steps(void *p_userdata);
 	void _wait_step_task();
 	int _write_pile_buffer(double p_blend);
+	void _remember_pile();
 
 	static BeadFillerFrame _frame(const Transform3D &p_box, const Vector3 &p_velocity);
 	void _apply_flaps();
@@ -56,8 +58,22 @@ protected:
 	static void _bind_methods();
 
 public:
-	// Полость и наружный габарит коробки в её осях: половины ширины и глубины, высота верха стенок.
-	void setup(const Vector2 &p_inner_half, float p_rim_y, const Vector2 &p_outer_half, float p_outer_height, int p_seed);
+	// Полость и наружный габарит коробки в её осях: половины ширины и глубины, высота верха стенок и внутреннего дна.
+	void setup(const Vector2 &p_inner_half, float p_rim_y, const Vector2 &p_outer_half, float p_outer_height, int p_seed, float p_floor_y = -1e6f, float p_fill_depth = 0.0f);
+	// На сколько поверхность кучи ниже, чем у полной коробки; глубина до самого дна опустошает коробку.
+	// Шарики остаются целыми и лежат на дне. Их число меняет следующий шаг кучи, в фоновом потоке.
+	void set_fill_depth(float p_depth);
+	// Сдвиг кучи по высоте: буфер MultiMesh записан без него.
+	float get_pile_offset() const;
+	// Куча лежит на дне коробки, подложки под ней нет.
+	bool is_on_carton_floor();
+	// Верх шариков над основанием коробки, средний по площади.
+	float get_surface_height();
+	// Кладёт на шарики вещь: место в плане и поворот вокруг вертикали. Шарики держат её снизу и на неё не закатываются.
+	void set_plate(const Vector2 &p_center, const Vector2 &p_half, float p_yaw);
+	void clear_plate();
+	// Плоскость под вещью: наклон вдоль X, высота над основанием коробки у её оси, наклон вдоль Z. Без вещи — верх шариков.
+	Vector3 get_plate_plane(float p_blend);
 	void clear_flaps();
 	// Раскрытая створка: петля вдоль X или Z на расстоянии hinge_position от центра, elevation — угол над горизонтом наружу.
 	void add_flap(bool p_along_x, float p_sign, float p_hinge_position, float p_hinge_y, float p_length, float p_half_span, float p_elevation);
