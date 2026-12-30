@@ -1690,15 +1690,14 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 }
 
 Error RenderingDeviceDriverVulkan::_initialize_pipeline_cache() {
-	pipelines_cache.buffer.resize(sizeof(PipelineCacheHeader));
-	PipelineCacheHeader *header = (PipelineCacheHeader *)(pipelines_cache.buffer.ptrw());
-	*header = {};
-	header->magic = 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
-	header->device_id = physical_device_properties.deviceID;
-	header->vendor_id = physical_device_properties.vendorID;
-	header->driver_version = physical_device_properties.driverVersion;
-	memcpy(header->uuid, physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
-	header->driver_abi = sizeof(void *);
+	// lestoroer#fix
+	pipelines_cache.header = {};
+	pipelines_cache.header.magic = 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
+	pipelines_cache.header.device_id = physical_device_properties.deviceID;
+	pipelines_cache.header.vendor_id = physical_device_properties.vendorID;
+	pipelines_cache.header.driver_version = physical_device_properties.driverVersion;
+	memcpy(pipelines_cache.header.uuid, physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
+	pipelines_cache.header.driver_abi = sizeof(void *);
 
 	pipeline_cache_id = String::hex_encode_buffer(physical_device_properties.pipelineCacheUUID, VK_UUID_SIZE);
 	pipeline_cache_id += "-driver-" + itos(physical_device_properties.driverVersion);
@@ -5436,34 +5435,37 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 	}
 	caching_instance_count++;
 
-	pipelines_cache.current_size = 0;
-	pipelines_cache.buffer.resize(sizeof(PipelineCacheHeader));
+	// lestoroer#fix: Validate p_data in place without retaining the multi-hundred-MiB cache buffer after vkCreatePipelineCache copies it.
+	const uint8_t *initial_data = nullptr;
+	size_t initial_size = 0;
 
 	// Parse.
 	{
 		if (p_data.is_empty()) {
 			// No pre-existing cache, just create it.
-		} else if (p_data.size() <= (int)sizeof(PipelineCacheHeader)) {
+		} else if (p_data.size() <= (int64_t)sizeof(PipelineCacheHeader)) {
 			print_verbose("Invalid/corrupt Vulkan pipelines cache. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
 		} else {
-			const PipelineCacheHeader *loaded_header = reinterpret_cast<const PipelineCacheHeader *>(p_data.ptr());
-			if (loaded_header->magic != 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE) {
+			PipelineCacheHeader loaded_header = {};
+			memcpy(&loaded_header, p_data.ptr(), sizeof(PipelineCacheHeader));
+			if (loaded_header.magic != 868 + VK_PIPELINE_CACHE_HEADER_VERSION_ONE) {
 				print_verbose("Invalid Vulkan pipelines cache magic number. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
 			} else {
 				const uint8_t *loaded_buffer_start = p_data.ptr() + sizeof(PipelineCacheHeader);
-				uint32_t loaded_buffer_size = p_data.size() - sizeof(PipelineCacheHeader);
-				const PipelineCacheHeader *current_header = (PipelineCacheHeader *)pipelines_cache.buffer.ptr();
-				if (loaded_header->data_hash != hash_murmur3_buffer(loaded_buffer_start, loaded_buffer_size) ||
-						loaded_header->data_size != loaded_buffer_size ||
-						loaded_header->vendor_id != current_header->vendor_id ||
-						loaded_header->device_id != current_header->device_id ||
-						loaded_header->driver_version != current_header->driver_version ||
-						memcmp(loaded_header->uuid, current_header->uuid, VK_UUID_SIZE) != 0 ||
-						loaded_header->driver_abi != current_header->driver_abi) {
+				const uint64_t loaded_buffer_size = uint64_t(p_data.size()) - sizeof(PipelineCacheHeader);
+				const PipelineCacheHeader &current_header = pipelines_cache.header;
+				if (loaded_buffer_size > UINT32_MAX ||
+						loaded_header.data_size != uint32_t(loaded_buffer_size) ||
+						loaded_header.vendor_id != current_header.vendor_id ||
+						loaded_header.device_id != current_header.device_id ||
+						loaded_header.driver_version != current_header.driver_version ||
+						memcmp(loaded_header.uuid, current_header.uuid, VK_UUID_SIZE) != 0 ||
+						loaded_header.driver_abi != current_header.driver_abi ||
+						loaded_header.data_hash != hash_murmur3_buffer(loaded_buffer_start, uint32_t(loaded_buffer_size))) {
 					print_verbose("Invalid Vulkan pipelines cache header. This may be due to an engine change, GPU change or graphics driver version change. Existing shader pipeline cache will be ignored, which may result in stuttering during gameplay.");
 				} else {
-					pipelines_cache.current_size = loaded_buffer_size;
-					pipelines_cache.buffer = p_data;
+					initial_data = loaded_buffer_start;
+					initial_size = size_t(loaded_buffer_size);
 				}
 			}
 		}
@@ -5473,12 +5475,14 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 	{
 		VkPipelineCacheCreateInfo cache_info = {};
 		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-		cache_info.initialDataSize = pipelines_cache.buffer.size() - sizeof(PipelineCacheHeader);
-		cache_info.pInitialData = pipelines_cache.buffer.ptr() + sizeof(PipelineCacheHeader);
+		cache_info.initialDataSize = initial_size;
+		cache_info.pInitialData = initial_data;
 
 		VkResult err = vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &pipelines_cache.vk_cache);
 		if (err != VK_SUCCESS) {
 			WARN_PRINT("vkCreatePipelinecache failed with error " + itos(err) + ".");
+			pipelines_cache.vk_cache = VK_NULL_HANDLE;
+			caching_instance_count--;
 			return false;
 		}
 	}
@@ -5502,29 +5506,51 @@ size_t RenderingDeviceDriverVulkan::pipeline_cache_query_size() {
 	// FIXME:
 	// We're letting the cache grow unboundedly. We may want to set at limit and see if implementations use LRU or the like.
 	// If we do, we won't be able to assume any longer that the cache is dirty if, and only if, it has grown.
-	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &pipelines_cache.current_size, nullptr);
+	// lestoroer#fix: Query into a local variable so concurrent serialization never races on current_size.
+	size_t data_size = 0;
+	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &data_size, nullptr);
 	ERR_FAIL_COND_V_MSG(err, 0, vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
 
-	return pipelines_cache.current_size;
+	return data_size;
 }
 
 Vector<uint8_t> RenderingDeviceDriverVulkan::pipeline_cache_serialize() {
 	DEV_ASSERT(pipelines_cache.vk_cache);
 
-	pipelines_cache.buffer.resize(pipelines_cache.current_size + sizeof(PipelineCacheHeader));
+	// lestoroer#fix: Serialize into a temporary local buffer freed immediately after disk write; retry once on VK_INCOMPLETE.
+	Vector<uint8_t> buffer;
+	size_t actual_size = 0;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		size_t data_size = 0;
+		VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &data_size, nullptr);
+		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, Vector<uint8_t>(), vformat("Couldn't get Vulkan pipeline cache size (VkResult error %d).", err));
+		if (data_size == 0 || data_size > UINT32_MAX) {
+			return Vector<uint8_t>();
+		}
 
-	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &pipelines_cache.current_size, pipelines_cache.buffer.ptrw() + sizeof(PipelineCacheHeader));
-	// Incomplete is OK because the cache may have grown since the size was queried (unless when exiting).
-	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS && err != VK_INCOMPLETE, Vector<uint8_t>(), vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
+		ERR_FAIL_COND_V(buffer.resize_uninitialized(int64_t(data_size + sizeof(PipelineCacheHeader))) != OK, Vector<uint8_t>());
 
-	// The real buffer size may now be bigger than the updated current_size.
-	// We take into account the new size but keep the buffer resized in a worst-case fashion.
+		actual_size = data_size;
+		err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &actual_size, buffer.ptrw() + sizeof(PipelineCacheHeader));
+		if (err == VK_INCOMPLETE) {
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, Vector<uint8_t>(), vformat("Couldn't get Vulkan pipeline cache data (VkResult error %d).", err));
+		if (actual_size == 0 || actual_size > UINT32_MAX) {
+			return Vector<uint8_t>();
+		}
+		if (actual_size != data_size) {
+			ERR_FAIL_COND_V(buffer.resize(int64_t(actual_size + sizeof(PipelineCacheHeader))) != OK, Vector<uint8_t>());
+		}
 
-	PipelineCacheHeader *header = (PipelineCacheHeader *)pipelines_cache.buffer.ptrw();
-	header->data_size = pipelines_cache.current_size;
-	header->data_hash = hash_murmur3_buffer(pipelines_cache.buffer.ptr() + sizeof(PipelineCacheHeader), pipelines_cache.current_size);
+		PipelineCacheHeader header = pipelines_cache.header;
+		header.data_size = uint32_t(actual_size);
+		header.data_hash = hash_murmur3_buffer(buffer.ptr() + sizeof(PipelineCacheHeader), uint32_t(actual_size));
+		memcpy(buffer.ptrw(), &header, sizeof(PipelineCacheHeader));
+		return buffer;
+	}
 
-	return pipelines_cache.buffer;
+	return Vector<uint8_t>();
 }
 
 /*******************/

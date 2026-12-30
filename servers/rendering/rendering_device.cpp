@@ -9012,13 +9012,16 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
 	ERR_FAIL_COND(!pipeline_cache_enabled);
 
-	_THREAD_SAFE_METHOD_
-
+	// lestoroer#fix: Avoid holding _thread_safe_ across serialization/wait, reap completed tasks, and guard size shrinkage.
+	WorkerThreadPool::TaskID task_to_wait = WorkerThreadPool::INVALID_TASK_ID;
 	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		MutexLock lock(pipeline_cache_mutex);
+		if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+			if (WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+				task_to_wait = pipeline_cache_save_task;
+				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+			} else if (p_closing) {
+				task_to_wait = pipeline_cache_save_task;
 				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 			} else {
 				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
@@ -9026,10 +9029,22 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 			}
 		}
 	}
+	if (task_to_wait != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_to_wait);
+	}
 
 	{
+		MutexLock lock(pipeline_cache_mutex);
+		if (!p_closing && pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+			return;
+		}
+
 		size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
 		ERR_FAIL_COND(!new_pipelines_cache_size);
+		if (new_pipelines_cache_size <= pipeline_cache_size) {
+			pipeline_cache_size = new_pipelines_cache_size;
+			return;
+		}
 		size_t difference = new_pipelines_cache_size - pipeline_cache_size;
 
 		bool must_save = false;
@@ -9041,35 +9056,40 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
 		}
 
-		if (must_save) {
-			pipeline_cache_size = new_pipelines_cache_size;
-		} else {
+		if (!must_save) {
+			return;
+		}
+		pipeline_cache_size = new_pipelines_cache_size;
+		if (!p_closing) {
+			pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
 			return;
 		}
 	}
 
-	if (p_closing) {
-		_save_pipeline_cache(this);
-	} else {
-		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
-	}
+	_save_pipeline_cache(this);
 }
 
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
 
-	self->_thread_safe_.lock();
+	// lestoroer#fix: Serialize lock-free (VkPipelineCache is internally synchronized) and replace the cache file atomically.
 	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
-
 	if (cache_blob.is_empty()) {
 		return;
 	}
 	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
 
-	Ref<FileAccess> f = FileAccess::open(self->pipeline_cache_file_path, FileAccess::WRITE, nullptr);
-	if (f.is_valid()) {
-		f->store_buffer(cache_blob);
+	String tmp_path = self->pipeline_cache_file_path + vformat(".tmp.%d", OS::get_singleton()->get_process_id());
+	Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE, nullptr);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_buffer(cache_blob);
+	f->flush();
+	Error write_err = f->get_error();
+	f.unref();
+	if (write_err != OK || DirAccess::rename_absolute(tmp_path, self->pipeline_cache_file_path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
 	}
 }
 

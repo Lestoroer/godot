@@ -83,12 +83,18 @@ private:
 		Vector<CharString> custom_defines;
 		Vector<WorkerThreadPool::GroupID> group_compilation_tasks;
 		Vector<bool> group_loaded_from_cache;
+		// lestoroer#shader-cache
+		Vector<String> group_cache_path;
+		Vector<bool> group_cache_from_user_dir;
 
 		Vector<Vector<uint8_t>> variant_data;
 		Vector<RID> variants;
 		// Fork(Lestoroer): cached variants are materialized only when requested.
 		Vector<bool> variants_requested;
 		Vector<bool> variants_cached;
+		// lestoroer#shader-cache
+		Vector<uint64_t> variant_cache_offset;
+		Vector<uint32_t> variant_cache_size;
 
 		bool valid;
 		bool compilation_failed = false; // lestoroer#shader-cache
