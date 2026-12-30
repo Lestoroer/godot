@@ -1283,6 +1283,68 @@ Ref<Image> DisplayServerWindows::clipboard_get_image() const {
 	return image;
 }
 
+// lestoroer#clipboard-image
+void DisplayServerWindows::clipboard_set_image(const Ref<Image> &p_image) {
+	_THREAD_SAFE_METHOD_
+
+	ERR_FAIL_COND(p_image.is_null() || p_image->is_empty());
+	ERR_FAIL_COND(!windows.has(DisplayServerEnums::MAIN_WINDOW_ID));
+
+	Ref<Image> image = p_image->duplicate();
+	image->clear_mipmaps();
+	if (image->is_compressed()) {
+		ERR_FAIL_COND(image->decompress() != OK);
+	}
+	image->convert(Image::FORMAT_RGB8);
+	ERR_FAIL_COND(image->get_format() != Image::FORMAT_RGB8);
+
+	// CF_DIB rows go from bottom to top, each one padded to four bytes.
+	const int width = image->get_width();
+	const int height = image->get_height();
+	const size_t row_size = (size_t(width) * 3 + 3) & ~size_t(3);
+	const size_t pixels_size = row_size * height;
+
+	HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + pixels_size);
+	ERR_FAIL_NULL_MSG(mem, "Unable to allocate memory for clipboard contents.");
+
+	uint8_t *contents = (uint8_t *)GlobalLock(mem);
+	if (!contents) {
+		GlobalFree(mem);
+		ERR_FAIL_MSG("Unable to lock memory for clipboard contents.");
+	}
+	BITMAPINFOHEADER *header = (BITMAPINFOHEADER *)contents;
+	header->biSize = sizeof(BITMAPINFOHEADER);
+	header->biWidth = width;
+	header->biHeight = height;
+	header->biPlanes = 1;
+	header->biBitCount = 24;
+	header->biCompression = BI_RGB;
+	header->biSizeImage = (DWORD)pixels_size;
+
+	const uint8_t *source = image->ptr();
+	for (int y = 0; y < height; y++) {
+		uint8_t *row = contents + sizeof(BITMAPINFOHEADER) + row_size * (height - 1 - y);
+		for (int x = 0; x < width; x++) {
+			row[x * 3 + 0] = source[2];
+			row[x * 3 + 1] = source[1];
+			row[x * 3 + 2] = source[0];
+			source += 3;
+		}
+	}
+	GlobalUnlock(mem);
+
+	if (!OpenClipboard(windows[DisplayServerEnums::MAIN_WINDOW_ID].hWnd)) {
+		GlobalFree(mem);
+		ERR_FAIL_MSG("Unable to open clipboard.");
+	}
+	EmptyClipboard();
+	if (!SetClipboardData(CF_DIB, mem)) {
+		GlobalFree(mem);
+		ERR_PRINT("Unable to set clipboard contents.");
+	}
+	CloseClipboard();
+}
+
 bool DisplayServerWindows::clipboard_has() const {
 	return (IsClipboardFormatAvailable(CF_TEXT) ||
 			IsClipboardFormatAvailable(CF_UNICODETEXT) ||

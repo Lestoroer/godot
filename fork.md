@@ -18,4 +18,5 @@
 - [Солнце по кастерам](fork/sun.md).
 - [Наполнитель коробки](fork/bead-filler.md).
 - [Переключение visibility_range по доле высоты экрана](fork/screen-lod.md).
+- [Картинка в буфер обмена](fork/clipboard-image.md).
 - [Самостоятельные исправления движка](fork/fixes.md).

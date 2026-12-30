@@ -151,6 +151,42 @@ Ref<Image> DisplayServerMacOSBase::clipboard_get_image() const {
 	return image;
 }
 
+// lestoroer#clipboard-image
+void DisplayServerMacOSBase::clipboard_set_image(const Ref<Image> &p_image) {
+	_THREAD_SAFE_METHOD_
+
+	ERR_FAIL_COND(p_image.is_null() || p_image->is_empty());
+
+	Ref<Image> image = p_image->duplicate();
+	image->clear_mipmaps();
+	if (image->is_compressed()) {
+		ERR_FAIL_COND(image->decompress() != OK);
+	}
+	image->convert(Image::FORMAT_RGB8);
+	ERR_FAIL_COND(image->get_format() != Image::FORMAT_RGB8);
+
+	NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
+			initWithBitmapDataPlanes:nullptr
+						  pixelsWide:image->get_width()
+						  pixelsHigh:image->get_height()
+					   bitsPerSample:8
+					 samplesPerPixel:3
+							hasAlpha:NO
+							isPlanar:NO
+					  colorSpaceName:NSDeviceRGBColorSpace
+						 bytesPerRow:image->get_width() * 3
+						bitsPerPixel:24];
+	ERR_FAIL_NULL_MSG(bitmap, "Unable to allocate memory for clipboard contents.");
+	memcpy(bitmap.bitmapData, image->ptr(), size_t(image->get_width()) * image->get_height() * 3);
+
+	NSImage *contents = [[NSImage alloc] initWithSize:NSMakeSize(image->get_width(), image->get_height())];
+	[contents addRepresentation:bitmap];
+
+	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+	[pasteboard clearContents];
+	[pasteboard writeObjects:@[ contents ]];
+}
+
 bool DisplayServerMacOSBase::clipboard_has() const {
 	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
 	NSArray *classArray = [NSArray arrayWithObject:[NSString class]];
