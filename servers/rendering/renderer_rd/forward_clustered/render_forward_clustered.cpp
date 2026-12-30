@@ -2145,11 +2145,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	// Ensure this is allocated so we don't get a stutter the first time an object with SSS appears on screen.
-	if (global_surface_data.sss_used && !is_reflection_probe) {
+	// lestoroer#fix: Transparent-background viewports disable SSS and do not need speculative global buffers.
+	if (global_surface_data.sss_used && !is_reflection_probe && !p_render_data->transparent_bg) {
 		rb_data->ensure_specular();
 	}
 
-	if (global_surface_data.normal_texture_used && !is_reflection_probe) {
+	if (global_surface_data.normal_texture_used && !is_reflection_probe && !p_render_data->transparent_bg) { // lestoroer#fix
 		rb_data->ensure_normal_roughness_texture();
 	}
 
@@ -2579,7 +2580,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		rb->ensure_upscaled();
 	}
 
-	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
+	if (scene_state.used_screen_texture || (global_surface_data.screen_texture_used && !p_render_data->transparent_bg)) { // lestoroer#fix
 		RENDER_TIMESTAMP("Copy Screen Texture");
 
 		_render_buffers_ensure_screen_texture(p_render_data);
@@ -2590,7 +2591,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
-	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
+	if (scene_state.used_depth_texture || (global_surface_data.depth_texture_used && !p_render_data->transparent_bg)) { // lestoroer#fix
 		RENDER_TIMESTAMP("Copy Depth Texture");
 
 		_render_buffers_ensure_depth_texture(p_render_data);
@@ -4448,9 +4449,13 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 }
 
 RID RenderForwardClustered::_render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	// lestoroer#fix
+	if (p_render_buffers.is_null() || !p_render_buffers->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
+		return RID();
+	}
 	Ref<RenderBufferDataForwardClustered> rb_data = p_render_buffers->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
 
-	return rb_data->get_normal_roughness();
+	return rb_data.is_valid() && rb_data->has_normal_roughness() ? rb_data->get_normal_roughness() : RID();
 }
 
 RID RenderForwardClustered::_render_buffers_get_velocity_texture(Ref<RenderSceneBuffersRD> p_render_buffers) {

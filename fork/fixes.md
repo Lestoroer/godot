@@ -63,3 +63,12 @@
 
 - **Переход после загрузки текстуры без трекера графа делает данные видимыми при первом чтении из шейдера** —
   [rendering_device.cpp](../servers/rendering/rendering_device.cpp).
+
+- **Буфер кеша конвейеров Vulkan не удерживается в RAM после создания и сериализации, а сохранение не блокирует мьютекс `RenderingDevice` и выполняется атомарно** —
+  [rendering_device_driver_vulkan.h](../drivers/vulkan/rendering_device_driver_vulkan.h),
+  [rendering_device_driver_vulkan.cpp](../drivers/vulkan/rendering_device_driver_vulkan.cpp),
+  [rendering_device.h](../servers/rendering/rendering_device.h),
+  [rendering_device.cpp](../servers/rendering/rendering_device.cpp).
+
+- **Вьюпорты с `transparent_bg` не выделяют заранее глобальные буферы `specular`, `normal_roughness`, `backbuffer` и `depth_backbuffer` без запроса в самом вьюпорте** —
+  [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp).
