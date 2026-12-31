@@ -72,3 +72,14 @@
 
 - **Вьюпорты с `transparent_bg` не выделяют заранее глобальные буферы `specular`, `normal_roughness`, `backbuffer` и `depth_backbuffer` без запроса в самом вьюпорте** —
   [render_forward_clustered.cpp](../servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp).
+
+- **Обновление экспортов в `GDScript::reload()` переиспользует уже разобранный и проанализированный AST вместо повторного разбора скрипта** —
+  [gdscript.h](../modules/gdscript/gdscript.h),
+  [gdscript.cpp](../modules/gdscript/gdscript.cpp).
+
+- **`GDScriptAnalyzer::reduce_preload()` не читает `.import`-файлы через `get_resource_type()` для расширений, которые не могут быть `GDScript`** —
+  [gdscript_analyzer.cpp](../modules/gdscript/gdscript_analyzer.cpp).
+
+- **`GDScriptCache` и `GDScript::load_source_code()` не перечитывают с диска уже загруженный исходник и не проверяют `PackedScene` у обычных `.gd`/`.gdc`** —
+  [gdscript_cache.cpp](../modules/gdscript/gdscript_cache.cpp),
+  [gdscript.cpp](../modules/gdscript/gdscript.cpp).

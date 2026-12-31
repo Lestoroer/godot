@@ -4821,8 +4821,20 @@ void GDScriptAnalyzer::reduce_preload(GDScriptParser::PreloadNode *p_preload) {
 
 			// Must load GDScript separately to permit cyclic references
 			// as ResourceLoader::load() detects and rejects those.
-			const String &res_type = ResourceLoader::get_resource_type(p_preload->resolved_path);
-			if (res_type == "GDScript") {
+			// lestoroer#fix: Avoid parsing .import files via get_resource_type() when the extension cannot be a GDScript.
+			const String check_path = ResourceUID::ensure_path(p_preload->resolved_path);
+			const String ext = check_path.get_extension().to_lower();
+			String res_type;
+			bool is_gdscript = false;
+			if (check_path.contains("::") || ext == "tres" || ext == "res" || ext.is_empty()) {
+				res_type = ResourceLoader::get_resource_type(p_preload->resolved_path);
+				is_gdscript = (res_type == "GDScript");
+			} else if (ext == "gd" || ext == "gdc") {
+				is_gdscript = true;
+			} else if (ext == "tscn") {
+				res_type = "PackedScene";
+			}
+			if (is_gdscript) {
 				Error err = OK;
 				Ref<GDScript> res = get_depended_shallow_script(p_preload->resolved_path, err);
 				p_preload->resource = res;
@@ -4833,6 +4845,9 @@ void GDScriptAnalyzer::reduce_preload(GDScriptParser::PreloadNode *p_preload) {
 				Error err = OK;
 				p_preload->resource = ResourceLoader::load(p_preload->resolved_path, res_type, ResourceFormatLoader::CACHE_MODE_REUSE, &err);
 				if (err == ERR_BUSY) {
+					if (res_type.is_empty()) {
+						res_type = ResourceLoader::get_resource_type(p_preload->resolved_path);
+					}
 					p_preload->resource = ResourceLoader::ensure_resource_ref_override_for_outer_load(p_preload->resolved_path, res_type);
 				}
 				if (p_preload->resource.is_null()) {

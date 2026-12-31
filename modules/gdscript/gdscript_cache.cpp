@@ -35,6 +35,7 @@
 #include "gdscript_compiler.h"
 #include "gdscript_parser.h"
 
+#include "core/config/engine.h" // lestoroer#fix
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
 #include "core/templates/rb_set.h"
@@ -81,15 +82,42 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
 				// It's ok if its the first thing done here.
 				get_parser()->clear();
 				status = PARSED;
-				String remapped_path = ResourceLoader::path_remap(path);
-				if (remapped_path.has_extension("gdc")) {
-					Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
-					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
-					result = get_parser()->parse_binary(tokens, path);
+				// lestoroer#fix: Reuse source/binary tokens already loaded in GDScriptCache instead of re-reading from disk.
+				Vector<uint8_t> cached_tokens;
+				String cached_source;
+				if (GDScriptCache::singleton != nullptr && Engine::get_singleton() && !Engine::get_singleton()->is_editor_hint()) {
+					MutexLock lock(GDScriptCache::singleton->mutex);
+					Ref<GDScript> cached_script;
+					if (GDScriptCache::singleton->shallow_gdscript_cache.has(path)) {
+						cached_script = GDScriptCache::singleton->shallow_gdscript_cache[path];
+					} else if (GDScriptCache::singleton->full_gdscript_cache.has(path)) {
+						cached_script = GDScriptCache::singleton->full_gdscript_cache[path];
+					}
+					if (cached_script.is_valid()) {
+						if (!cached_script->get_binary_tokens_source().is_empty()) {
+							cached_tokens = cached_script->get_binary_tokens_source();
+						} else if (cached_script->has_source_code()) {
+							cached_source = cached_script->get_source_code();
+						}
+					}
+				}
+				if (!cached_tokens.is_empty()) {
+					source_hash = hash_djb2_buffer(cached_tokens.ptr(), cached_tokens.size());
+					result = get_parser()->parse_binary(cached_tokens, path);
+				} else if (!cached_source.is_empty()) {
+					source_hash = cached_source.hash();
+					result = get_parser()->parse(cached_source, path, false);
 				} else {
-					String source = GDScriptCache::get_source_code(remapped_path);
-					source_hash = source.hash();
-					result = get_parser()->parse(source, path, false);
+					String remapped_path = ResourceLoader::path_remap(path);
+					if (remapped_path.has_extension("gdc")) {
+						Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
+						source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
+						result = get_parser()->parse_binary(tokens, path);
+					} else {
+						String source = GDScriptCache::get_source_code(remapped_path);
+						source_hash = source.hash();
+						result = get_parser()->parse(source, path, false);
+					}
 				}
 			} break;
 			case PARSED: {
@@ -329,12 +357,13 @@ Ref<GDScript> GDScriptCache::get_shallow_script(const String &p_path, Error &r_e
 		return Ref<GDScript>(); // Returns null and does not cache when the script fails to load.
 	}
 
+	// lestoroer#fix: Register shallow script before get_parser() so raise_status() reuses its source without re-reading disk.
+	singleton->shallow_gdscript_cache[p_path] = script;
+
 	Ref<GDScriptParserRef> parser_ref = get_parser(p_path, GDScriptParserRef::PARSED, r_error);
 	if (r_error == OK) {
 		GDScriptCompiler::make_scripts(script.ptr(), parser_ref->get_parser()->get_tree(), true);
 	}
-
-	singleton->shallow_gdscript_cache[p_path] = script;
 
 	return script;
 }
