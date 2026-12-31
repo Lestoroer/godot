@@ -37,6 +37,12 @@
 #include "core/doc_data.h"
 #include "core/object/script_language.h"
 
+#ifdef TOOLS_ENABLED
+// lestoroer#fix
+class GDScriptAnalyzer;
+class GDScriptParser;
+#endif
+
 class GDScriptNativeClass : public RefCounted {
 	GDCLASS(GDScriptNativeClass, RefCounted);
 
@@ -147,6 +153,8 @@ private:
 	HashSet<ObjectID> inheriters_cache;
 	bool source_changed_cache = false;
 	bool placeholder_fallback_enabled = false;
+	bool reloading_updates_exports = false; // lestoroer#fix
+	void _update_exports_from_parser(const GDScriptParser &p_parser, GDScriptAnalyzer &p_analyzer); // lestoroer#fix
 	void _update_exports_values(HashMap<StringName, Variant> &values, List<PropertyInfo> &propnames);
 
 	StringName doc_class_name;

@@ -496,6 +496,62 @@ String GDScript::get_class_icon_path() const {
 }
 #endif
 
+#ifdef TOOLS_ENABLED
+// lestoroer#fix: Populate export/base caches directly from an already-parsed and analyzed AST.
+void GDScript::_update_exports_from_parser(const GDScriptParser &p_parser, GDScriptAnalyzer &p_analyzer) {
+	source_changed_cache = false;
+	placeholder_fallback_enabled = false;
+
+	const GDScriptParser::ClassNode *c = p_parser.get_tree();
+
+	if (base_cache.is_valid()) {
+		base_cache->inheriters_cache.erase(get_instance_id());
+		base_cache = Ref<GDScript>();
+	}
+
+	GDScriptParser::DataType base_type = c->base_type;
+	if (base_type.kind == GDScriptParser::DataType::CLASS) {
+		Error err = OK;
+		Ref<GDScript> bf = GDScriptCache::get_full_script(base_type.script_path, err, path);
+		if (err == OK) {
+			bf = Ref<GDScript>(bf->find_class(base_type.class_type->fqcn));
+			if (bf.is_valid()) {
+				base_cache = bf;
+				bf->inheriters_cache.insert(get_instance_id());
+			}
+		}
+	}
+
+	members_cache.clear();
+	member_default_values_cache.clear();
+	_signals.clear();
+
+	members_cache.push_back(get_class_category());
+
+	for (const GDScriptParser::ClassNode::Member &member : c->members) {
+		switch (member.type) {
+			case GDScriptParser::ClassNode::Member::VARIABLE: {
+				if (!member.variable->exported) {
+					continue;
+				}
+
+				members_cache.push_back(member.variable->export_info);
+				Variant default_value = p_analyzer.make_variable_default_value(member.variable);
+				member_default_values_cache[member.variable->identifier->name] = default_value;
+			} break;
+			case GDScriptParser::ClassNode::Member::SIGNAL: {
+				_signals[member.signal->identifier->name] = member.signal->method_info;
+			} break;
+			case GDScriptParser::ClassNode::Member::GROUP: {
+				members_cache.push_back(member.annotation->export_info);
+			} break;
+			default:
+				break; // Nothing.
+		}
+	}
+}
+#endif
+
 bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderScriptInstance *p_instance_to_update, bool p_base_exports_changed) {
 #ifdef TOOLS_ENABLED
 
@@ -511,67 +567,12 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 		source_changed_cache = false;
 		changed = true;
 
-		String basedir = path;
-
-		if (basedir.is_empty()) {
-			basedir = get_path();
-		}
-
-		if (!basedir.is_empty()) {
-			basedir = basedir.get_base_dir();
-		}
-
 		GDScriptParser parser;
 		GDScriptAnalyzer analyzer(&parser);
 		Error err = parser.parse(source, path, false);
 
 		if (err == OK && analyzer.analyze() == OK) {
-			const GDScriptParser::ClassNode *c = parser.get_tree();
-
-			if (base_cache.is_valid()) {
-				base_cache->inheriters_cache.erase(get_instance_id());
-				base_cache = Ref<GDScript>();
-			}
-
-			GDScriptParser::DataType base_type = parser.get_tree()->base_type;
-			if (base_type.kind == GDScriptParser::DataType::CLASS) {
-				Ref<GDScript> bf = GDScriptCache::get_full_script(base_type.script_path, err, path);
-				if (err == OK) {
-					bf = Ref<GDScript>(bf->find_class(base_type.class_type->fqcn));
-					if (bf.is_valid()) {
-						base_cache = bf;
-						bf->inheriters_cache.insert(get_instance_id());
-					}
-				}
-			}
-
-			members_cache.clear();
-			member_default_values_cache.clear();
-			_signals.clear();
-
-			members_cache.push_back(get_class_category());
-
-			for (const GDScriptParser::ClassNode::Member &member : c->members) {
-				switch (member.type) {
-					case GDScriptParser::ClassNode::Member::VARIABLE: {
-						if (!member.variable->exported) {
-							continue;
-						}
-
-						members_cache.push_back(member.variable->export_info);
-						Variant default_value = analyzer.make_variable_default_value(member.variable);
-						member_default_values_cache[member.variable->identifier->name] = default_value;
-					} break;
-					case GDScriptParser::ClassNode::Member::SIGNAL: {
-						_signals[member.signal->identifier->name] = member.signal->method_info;
-					} break;
-					case GDScriptParser::ClassNode::Member::GROUP: {
-						members_cache.push_back(member.annotation->export_info);
-					} break;
-					default:
-						break; // Nothing.
-				}
-			}
+			_update_exports_from_parser(parser, analyzer); // lestoroer#fix
 		} else {
 			placeholder_fallback_enabled = true;
 			return false;
@@ -596,11 +597,14 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 				ERR_FAIL_V_MSG(false, "Cyclic inheritance in script class.");
 			}
 		}
-		if (base_cache->_update_exports(r_err, true)) {
-			if (r_err && *r_err) {
-				return false;
+		// lestoroer#fix: If base is mid-reload, it will update its own exports from its active parser and propagate down via inheriters_cache.
+		if (!(base_cache->reloading_updates_exports && base_cache->source_changed_cache)) {
+			if (base_cache->_update_exports(r_err, true)) {
+				if (r_err && *r_err) {
+					return false;
+				}
+				changed = true;
 			}
-			changed = true;
 		}
 	}
 
@@ -809,6 +813,9 @@ Error GDScript::reload(bool p_keep_state) {
 #endif
 
 	valid = false;
+#ifdef TOOLS_ENABLED
+	const String parsed_source = source; // lestoroer#fix
+#endif
 	GDScriptParser parser;
 	Error err;
 	if (!binary_tokens.is_empty()) {
@@ -852,12 +859,46 @@ Error GDScript::reload(bool p_keep_state) {
 
 	can_run = ScriptServer::is_scripting_enabled() || parser.is_tool();
 
+#ifdef TOOLS_ENABLED
+	// lestoroer#fix: Avoid re-parsing and re-analyzing the script in update_exports() after reload().
+	struct ReloadExportGuard {
+		bool &flag;
+		bool active = false;
+		ReloadExportGuard(bool &p_flag, bool p_enable) : flag(p_flag), active(p_enable) {
+			if (active) {
+				flag = true;
+			}
+		}
+		~ReloadExportGuard() {
+			if (active) {
+				flag = false;
+			}
+		}
+	} reload_export_guard(reloading_updates_exports, p_keep_state && source_changed_cache);
+
+	auto flush_reload_exports = [&]() {
+		reloading_updates_exports = false;
+		if (source_changed_cache && source == parsed_source) {
+			_update_exports_from_parser(parser, analyzer);
+			_update_exports_down(true);
+		} else {
+			update_exports();
+		}
+	};
+#endif
+
 	GDScriptCompiler compiler;
 	err = compiler.compile(&parser, this, p_keep_state);
 
 	if (err) {
 		// TODO: Provide the script function as the first argument.
 		_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), compiler.get_error_line(), ("Compile Error: " + compiler.get_error()).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
+#ifdef TOOLS_ENABLED
+		// lestoroer#fix: Derived scripts reloaded during finish_compiling() may have deferred base export updates.
+		if (p_keep_state && valid && source_changed_cache) {
+			flush_reload_exports();
+		}
+#endif
 		if (can_run) {
 			if (EngineDebugger::is_active()) {
 				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), compiler.get_error_line(), "Parser Error: " + compiler.get_error());
@@ -889,6 +930,12 @@ Error GDScript::reload(bool p_keep_state) {
 	if (can_run) {
 		err = _static_init();
 		if (err) {
+#ifdef TOOLS_ENABLED
+			// lestoroer#fix
+			if (p_keep_state && valid && source_changed_cache) {
+				flush_reload_exports();
+			}
+#endif
 			return err;
 		}
 	}
@@ -900,7 +947,7 @@ Error GDScript::reload(bool p_keep_state) {
 
 	if (p_keep_state) {
 		// Update the properties in the inspector.
-		update_exports();
+		flush_reload_exports(); // lestoroer#fix
 	}
 #endif
 
@@ -1135,7 +1182,10 @@ String GDScript::get_script_path() const {
 }
 
 Error GDScript::load_source_code(const String &p_path) {
-	if (p_path.is_empty() || p_path.begins_with("gdscript://") || ResourceLoader::get_resource_type(p_path.get_slice("::", 0)) == "PackedScene") {
+	// lestoroer#fix: Standalone .gd/.gdc scripts are never PackedScene; avoid ResourceLoader::get_resource_type() .import probes.
+	if (p_path.is_empty() || p_path.begins_with("gdscript://") ||
+			((p_path.contains("::") || !(p_path.has_extension("gd") || p_path.has_extension("gdc"))) &&
+					ResourceLoader::get_resource_type(p_path.get_slice("::", 0)) == "PackedScene")) {
 		return OK;
 	}
 
